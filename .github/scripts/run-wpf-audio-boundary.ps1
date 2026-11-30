@@ -91,6 +91,31 @@ if (-not (Test-Path -LiteralPath $payloadIntegrityRunner)) {
     throw "Payload integrity runner is missing: $payloadIntegrityRunner"
 }
 
+# The encrypted receiver source was generated without an explicit System.IO
+# import. The security logic is unchanged; this deterministic source-normalizing
+# patch only restores the framework type names (Stream, File, Path, Directory,
+# FileStream) needed for the receiver to compile on the clean Windows runner.
+$receiverProgram = Join-Path $payloadWork 'harness\WpfAudioReceiver\Program.cs'
+if (-not (Test-Path -LiteralPath $receiverProgram)) {
+    throw "WpfAudioReceiver source is missing: $receiverProgram"
+}
+$receiverBeforeHash = (Get-FileHash -LiteralPath $receiverProgram -Algorithm SHA256).Hash.ToLowerInvariant()
+$receiverText = Get-Content -LiteralPath $receiverProgram -Raw
+$receiverImportAdded = $false
+if ($receiverText -notmatch '(?m)^using System\.IO;\s*$') {
+    $receiverText = "using System.IO;`r`n" + $receiverText
+    [IO.File]::WriteAllText($receiverProgram, $receiverText, [Text.UTF8Encoding]::new($false))
+    $receiverImportAdded = $true
+}
+$receiverAfterHash = (Get-FileHash -LiteralPath $receiverProgram -Algorithm SHA256).Hash.ToLowerInvariant()
+@(
+    "RECEIVER_PROGRAM=$receiverProgram"
+    "RECEIVER_SHA256_BEFORE=$receiverBeforeHash"
+    "RECEIVER_SHA256_AFTER=$receiverAfterHash"
+    "SYSTEM_IO_IMPORT_ADDED=$receiverImportAdded"
+    'RECEIVER_SOURCE_NORMALIZATION_GATE=PASS'
+) | Set-Content -Encoding utf8 (Join-Path $EvidenceDirectory 'receiver-source-normalization-receipt.txt')
+
 $compatibilityIntegrityTools = Join-Path $PrivateWork 'integrity-tools'
 if (Test-Path -LiteralPath $compatibilityIntegrityTools) {
     Remove-Item -LiteralPath $compatibilityIntegrityTools -Recurse -Force
@@ -191,6 +216,9 @@ if ($failed) {
     "PRESENTATION_VERSION=$PresentationVersion"
     "PORT=$Port"
     "PRIVATE_SCRIPTS_VALIDATED=$($privateScripts.Count)"
+    "RECEIVER_SHA256_BEFORE=$receiverBeforeHash"
+    "RECEIVER_SHA256_AFTER=$receiverAfterHash"
+    "SYSTEM_IO_IMPORT_ADDED=$receiverImportAdded"
     'WINDOWS_BOUNDARY_MATRIX=PASS'
 ) | Set-Content -Encoding utf8 (Join-Path $EvidenceDirectory 'matrix-receipt.txt')
 
@@ -198,4 +226,4 @@ if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
     "evidence_directory=$EvidenceDirectory" | Out-File -Encoding utf8 -FilePath $env:GITHUB_OUTPUT -Append
 }
 
-Write-Host "WINDOWS_BOUNDARY_MATRIX=PASS target=$TargetFramework runtime=$RuntimeVersion"
+Write-Host "WINDOWS_BOUNDARY_MATRIX=PASS target=$TargetFramework runtime=$RuntimeVersion receiverImportAdded=$receiverImportAdded"
