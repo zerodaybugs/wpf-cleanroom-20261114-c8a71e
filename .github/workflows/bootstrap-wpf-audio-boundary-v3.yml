@@ -1,0 +1,71 @@
+name: Bootstrap WPF audio boundary v3
+
+on:
+  push:
+    branches:
+      - 'lab/wpf-audio-boundary-v2-*'
+    paths:
+      - '.github/workflows/bootstrap-wpf-audio-boundary-v3.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Generate parser-safe v2 matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p generated
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source = Path('.github/workflows/encrypted-wpf-audio-boundary.yml')
+          target = Path('generated/encrypted-wpf-audio-boundary-v2.yml')
+          text = source.read_text(encoding='utf-8')
+
+          text = text.replace(
+              'name: Encrypted WPF audio boundary matrix',
+              'name: Encrypted WPF audio boundary matrix v2',
+              1)
+          text = text.replace(
+              "- 'lab/wpf-audio-boundary-v1-*'",
+              "- 'lab/wpf-audio-boundary-v2-*'",
+              1)
+          text = text.replace(
+              "- '.github/workflows/encrypted-wpf-audio-boundary.yml'",
+              "- '.github/workflows/encrypted-wpf-audio-boundary-v2.yml'",
+              1)
+
+          old = """          $runner = Join-Path $env:PRIVATE_ROOT 'wpf_audio_boundary_v1\\run.ps1'\n          & $runner `\n"""
+          new = """          $runnerOriginal = Join-Path $env:PRIVATE_ROOT 'wpf_audio_boundary_v1\\run.ps1'\n          if (-not (Test-Path -LiteralPath $runnerOriginal)) { throw \"runner missing: $runnerOriginal\" }\n          $runnerText = Get-Content -LiteralPath $runnerOriginal -Raw\n          $tokens = $null\n          $originalParseErrors = $null\n          [void][System.Management.Automation.Language.Parser]::ParseFile($runnerOriginal, [ref]$tokens, [ref]$originalParseErrors)\n          $replacementCount = 0\n          $patchedText = [regex]::Replace(\n              $runnerText,\n              '\\$(?!(?:global|local|script|private|using|env):)([A-Za-z_][A-Za-z0-9_]*):',\n              {\n                  param($match)\n                  $script:replacementCount++\n                  return '${' + $match.Groups[1].Value + '}:'\n              })\n          $runner = Join-Path $env:PRIVATE_WORK 'run.parser-safe.ps1'\n          [IO.File]::WriteAllText($runner, $patchedText, [Text.UTF8Encoding]::new($false))\n          $patchedTokens = $null\n          $patchedParseErrors = $null\n          [void][System.Management.Automation.Language.Parser]::ParseFile($runner, [ref]$patchedTokens, [ref]$patchedParseErrors)\n          if ($patchedParseErrors.Count -ne 0) {\n              $details = ($patchedParseErrors | ForEach-Object {\n                  \"line=$($_.Extent.StartLineNumber) column=$($_.Extent.StartColumnNumber) text=$($_.Extent.Text) message=$($_.Message)\"\n              }) -join \"`n\"\n              throw \"parser-safe runner still has errors:`n$details\"\n          }\n          @(\n              \"RUNNER_ORIGINAL_SHA256=$((Get-FileHash -LiteralPath $runnerOriginal -Algorithm SHA256).Hash.ToLowerInvariant())\"\n              \"RUNNER_PATCHED_SHA256=$((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant())\"\n              \"RUNNER_ORIGINAL_PARSE_ERRORS=$($originalParseErrors.Count)\"\n              \"RUNNER_PATCH_REPLACEMENTS=$replacementCount\"\n              'RUNNER_PATCHED_PARSE_ERRORS=0'\n          ) | Set-Content -Encoding utf8 (Join-Path $env:PRIVATE_WORK 'runner-parser-receipt.txt')\n          Write-Host \"RUNNER_PARSER_GATE=PASS replacements=$replacementCount originalErrors=$($originalParseErrors.Count)\"\n          & $runner `\n"""
+          if old not in text:
+              raise SystemExit('runner invocation anchor was not found')
+          text = text.replace(old, new, 1)
+
+          old_copy = """          Copy-Item -Force (Join-Path $env:PRIVATE_WORK 'decrypt-receipt.txt') $stage\n"""
+          new_copy = """          Copy-Item -Force (Join-Path $env:PRIVATE_WORK 'decrypt-receipt.txt') $stage\n          $parserReceipt = Join-Path $env:PRIVATE_WORK 'runner-parser-receipt.txt'\n          if (Test-Path -LiteralPath $parserReceipt) { Copy-Item -Force $parserReceipt $stage }\n          $patchedRunner = Join-Path $env:PRIVATE_WORK 'run.parser-safe.ps1'\n          if (Test-Path -LiteralPath $patchedRunner) { Copy-Item -Force $patchedRunner $stage }\n"""
+          if old_copy not in text:
+              raise SystemExit('evidence copy anchor was not found')
+          text = text.replace(old_copy, new_copy, 1)
+
+          target.write_text(text, encoding='utf-8')
+          print(f'V2_WORKFLOW_BYTES={target.stat().st_size}')
+          PY
+          sha256sum generated/encrypted-wpf-audio-boundary-v2.yml | tee generated/SHA256SUMS.txt
+          echo 'V3_BOOTSTRAP=PASS'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-wpf-audio-boundary-v2
+          path: generated/
+          if-no-files-found: error
+          retention-days: 7
