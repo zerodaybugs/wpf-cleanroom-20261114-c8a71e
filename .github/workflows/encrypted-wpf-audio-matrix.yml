@@ -157,12 +157,34 @@ jobs:
           $runner = Join-Path $env:PRIVATE_ROOT 'wpf-audio-private-v1\run.ps1'
           $runnerConsole = Join-Path $env:RUNNER_TEMP 'wpf-audio-runner-console.txt'
           if (Test-Path $runnerConsole) { Remove-Item -Force $runnerConsole }
-          & $runner -TargetFramework '${{ matrix.tfm }}' -EvidenceDirectory $evidence 2>&1 |
+          & $runner -TargetFramework '${{ matrix.tfm }}' -EvidenceDirectory $evidence *>&1 |
               Tee-Object -FilePath $runnerConsole
           if ($LASTEXITCODE -ne 0) { throw "matrix failed: $LASTEXITCODE" }
-          if (-not (Select-String -Path $runnerConsole -SimpleMatch 'FINAL_CLEANROOM_GATE=PASS')) {
-              throw 'Final matrix marker missing'
+
+          $summaryPath = Join-Path $evidence 'summary.json'
+          if (-not (Test-Path -LiteralPath $summaryPath)) { throw 'summary.json missing' }
+          $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+          if ($summary.finalGate -ne 'PASS') { throw "summary finalGate was $($summary.finalGate)" }
+          if (-not $summary.inspectCallbackObserved) { throw 'inspect callback evidence missing' }
+          if (-not $summary.legacyCallbackObserved) { throw 'legacy callback evidence missing' }
+          if ($summary.typedSucceeded -or $summary.typedCallbackObserved) { throw 'typed control did not fail closed' }
+          if (-not $summary.benignReturnedStream -or $summary.benignType -notlike 'System.IO.MemoryStream,*') {
+              throw 'benign WAV control failed'
           }
+
+          $innerManifest = Join-Path $evidence 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $innerManifest)) { throw 'inner SHA256SUMS.txt missing' }
+          foreach ($line in Get-Content -LiteralPath $innerManifest) {
+              if ([string]::IsNullOrWhiteSpace($line)) { continue }
+              if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "invalid inner manifest line: $line" }
+              $expected = $Matches[1]
+              $relative = $Matches[2].Replace('/', [IO.Path]::DirectorySeparatorChar)
+              $candidate = Join-Path $evidence $relative
+              if (-not (Test-Path -LiteralPath $candidate)) { throw "inner manifest file missing: $relative" }
+              $actual = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -ne $expected) { throw "inner manifest mismatch: $relative" }
+          }
+          'INNER_MANIFEST_GATE=PASS' | Set-Content -Encoding utf8 (Join-Path $evidence 'inner-manifest-gate.txt')
           Copy-Item -Force $runnerConsole (Join-Path $evidence 'runner-console.txt')
           "EVIDENCE_DIRECTORY=$evidence" | Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
           Write-Host 'WINDOWS_CLEANROOM_MATRIX=PASS'
@@ -206,13 +228,26 @@ jobs:
               "GITHUB_SHA=$env:GITHUB_SHA"
           ) | Set-Content -Encoding utf8 (Join-Path $stage 'job-receipt.txt')
 
+          $packageManifest = Join-Path $stage 'PACKAGE_SHA256SUMS.txt'
           Get-ChildItem -LiteralPath $stage -Recurse -File |
               Where-Object Name -ne 'PACKAGE_SHA256SUMS.txt' |
               Sort-Object FullName |
               ForEach-Object {
                   $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
                   "$hash  $($_.FullName.Substring($stage.Length + 1).Replace('\','/'))"
-              } | Set-Content -Encoding utf8 (Join-Path $stage 'PACKAGE_SHA256SUMS.txt')
+              } | Set-Content -Encoding utf8 $packageManifest
+
+          foreach ($line in Get-Content -LiteralPath $packageManifest) {
+              if ([string]::IsNullOrWhiteSpace($line)) { continue }
+              if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "invalid package manifest line: $line" }
+              $expected = $Matches[1]
+              $relative = $Matches[2].Replace('/', [IO.Path]::DirectorySeparatorChar)
+              $candidate = Join-Path $stage $relative
+              if (-not (Test-Path -LiteralPath $candidate)) { throw "package manifest file missing: $relative" }
+              $actual = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -ne $expected) { throw "package manifest mismatch: $relative" }
+          }
+          Write-Host 'PACKAGE_MANIFEST_GATE=PASS'
 
           $evidenceZip = Join-Path $env:RUNNER_TEMP 'evidence.zip'
           if (Test-Path $evidenceZip) { Remove-Item -Force $evidenceZip }
