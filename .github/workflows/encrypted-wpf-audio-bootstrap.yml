@@ -1,0 +1,62 @@
+name: Bootstrap encrypted WPF audio channel
+
+on:
+  push:
+    branches:
+      - 'lab/wpf-audio-typed-v1-*'
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Publish secret-bound X25519 public key
+        env:
+          PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "${PAYLOAD_KEY_B64:-}"
+          if test -s audio-x25519-public.pem; then
+            echo "BOOTSTRAP_ALREADY_PUBLISHED=1"
+            exit 0
+          fi
+
+          rm -rf /tmp/wpf-audio-bootstrap
+          mkdir -p /tmp/wpf-audio-bootstrap
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import pathlib
+
+          context = b"ZDB-WPF-AUDIO-X25519-V1\x00"
+          secret = base64.b64decode(os.environ["PAYLOAD_KEY_B64"], validate=True)
+          private_raw = hashlib.sha256(context + secret).digest()
+          der = bytes.fromhex("302e020100300506032b656e04220420") + private_raw
+          pathlib.Path("/tmp/wpf-audio-bootstrap/private.der").write_bytes(der)
+          pathlib.Path("audio-x25519-metadata.json").write_text(json.dumps({
+              "scheme": "X25519+HKDF-SHA256+AES-256-GCM",
+              "context": "ZDB-WPF-AUDIO-X25519-V1",
+              "secret_present": True
+          }, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          openssl pkey -inform DER -in /tmp/wpf-audio-bootstrap/private.der -pubout -out audio-x25519-public.pem
+          sha256sum audio-x25519-public.pem > audio-x25519-public.pem.sha256
+          rm -rf /tmp/wpf-audio-bootstrap
+
+          git config user.name "WPF encrypted clean-room bootstrap"
+          git config user.email "80965714+zerodaybugs@users.noreply.github.com"
+          git add audio-x25519-public.pem audio-x25519-public.pem.sha256 audio-x25519-metadata.json
+          git commit -m "ci: publish WPF audio clean-room public key"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          echo "BOOTSTRAP_PUBLIC_KEY_PUBLISHED=1"
