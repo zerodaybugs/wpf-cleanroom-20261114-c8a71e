@@ -1,0 +1,103 @@
+name: Export encrypted WPF boundary diagnostics
+
+on:
+  push:
+    branches:
+      - 'lab/wpf-audio-boundary-v4-*'
+    paths:
+      - '.github/workflows/export-wpf-audio-boundary-private.yml'
+      - 'wpf-boundary-diagnostic-export-cert.pem'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decrypt and authenticate private payload
+        id: decrypt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'wpf-boundary-private-export'
+          & '.github/scripts/decrypt-wpf-audio-boundary.ps1' `
+              -RepositoryRoot $env:GITHUB_WORKSPACE `
+              -OutputDirectory $work
+
+      - name: Re-encrypt complete private payload to diagnostic certificate
+        id: encrypt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = '${{ steps.decrypt.outputs.private_root }}'
+          $stage = Join-Path $env:RUNNER_TEMP 'wpf-boundary-private-export-stage'
+          $zip = Join-Path $env:RUNNER_TEMP 'wpf-boundary-private-source.zip'
+          $artifact = Join-Path $env:RUNNER_TEMP 'wpf-boundary-private-encrypted-artifact'
+          foreach ($path in @($stage, $zip, $artifact)) {
+              if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path $artifact | Out-Null
+          Copy-Item -LiteralPath (Join-Path $source '*') -Destination $stage -Recurse -Force
+
+          Get-ChildItem -LiteralPath $stage -Recurse -File |
+              Sort-Object FullName |
+              ForEach-Object {
+                  $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                  $relative = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
+                  "$hash  $relative"
+              } | Set-Content -Encoding utf8 (Join-Path $stage 'SOURCE_SHA256SUMS.txt')
+
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $plainHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $certificate = Join-Path $env:GITHUB_WORKSPACE 'wpf-boundary-diagnostic-export-cert.pem'
+          $opensslCommand = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          $openssl = if ($null -ne $opensslCommand) { $opensslCommand.Source } else { 'C:\Program Files\Git\usr\bin\openssl.exe' }
+          if (-not (Test-Path -LiteralPath $openssl)) { throw "OpenSSL missing: $openssl" }
+
+          $cms = Join-Path $artifact 'private-source.cms'
+          & $openssl cms -encrypt -binary -aes-256-cbc `
+              -in $zip `
+              -out $cms `
+              -outform DER `
+              $certificate
+          if ($LASTEXITCODE -ne 0) { throw "OpenSSL CMS encryption failed: $LASTEXITCODE" }
+
+          $cipherHash = (Get-FileHash -LiteralPath $cms -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+              "PLAIN_ZIP_SHA256=$plainHash"
+              "CMS_SHA256=$cipherHash"
+              "CERTIFICATE_SHA256=d6f7bc76926662876da2bdbd86ef5c6aa36783300210c2b9390bf6018eb66094"
+              "SOURCE_EXPORT_UTC=$([DateTime]::UtcNow.ToString('o'))"
+              'DIAGNOSTIC_EXPORT_ENCRYPTION=PASS'
+          ) | Set-Content -Encoding utf8 (Join-Path $artifact 'receipt.txt')
+          Copy-Item -LiteralPath $certificate -Destination (Join-Path $artifact 'certificate.pem') -Force
+          "artifact_directory=$artifact" | Out-File -Encoding utf8 -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host 'DIAGNOSTIC_EXPORT_ENCRYPTION=PASS'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wpf-boundary-private-diagnostic-export
+          path: ${{ steps.encrypt.outputs.artifact_directory }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove plaintext
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($path in @(
+              (Join-Path $env:RUNNER_TEMP 'wpf-boundary-private-export'),
+              (Join-Path $env:RUNNER_TEMP 'wpf-boundary-private-export-stage'),
+              (Join-Path $env:RUNNER_TEMP 'wpf-boundary-private-source.zip')
+          )) {
+              if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
+          Write-Host 'PLAINTEXT_CLEANUP=PASS'
