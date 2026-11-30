@@ -1,0 +1,5 @@
+{
+  "context": "ZDB-WPF-AUDIO-X25519-V1",
+  "scheme": "X25519+HKDF-SHA256+AES-256-GCM",
+  "secret_present": true
+}
