@@ -1,0 +1,10 @@
+{
+  "cipher_bytes": 9424,
+  "cipher_sha256": "6c393f5f1d3d2870cd151e03e458b17d551ebdefc53cafef2d4e750eadc491a4",
+  "hkdf_info": "ZDB-WPF-AUDIO-PAYLOAD-V1",
+  "mac_aad": "ZDB-WPF-AUDIO-V1\\0",
+  "plain_bytes": 9409,
+  "plain_sha256": "b33f8aedc18fc963be80b4082c379f483a944c883d046ee30b8c38d51209900d",
+  "private_key_context": "ZDB-WPF-AUDIO-X25519-V1",
+  "scheme": "X25519+HKDF-SHA256+AES-256-CBC+HMAC-SHA256"
+}

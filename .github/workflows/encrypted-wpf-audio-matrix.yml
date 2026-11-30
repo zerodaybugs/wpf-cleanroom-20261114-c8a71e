@@ -1,0 +1,273 @@
+name: Encrypted WPF audio typed matrix
+
+on:
+  push:
+    branches:
+      - 'lab/wpf-audio-typed-v1-*'
+    paths:
+      - '.github/workflows/encrypted-wpf-audio-matrix.yml'
+      - 'audio-v1.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ matrix.label }} repeat ${{ matrix.repeat }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            repeat: 1
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            repeat: 2
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            repeat: 1
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            repeat: 2
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+
+      - name: Decrypt and authenticate private payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          if ([string]::IsNullOrWhiteSpace($env:PAYLOAD_KEY_B64)) { throw 'PAYLOAD_KEY_B64 is missing' }
+
+          function Hmac-Sha256([byte[]]$Key, [byte[]]$Data) {
+              $h = [Security.Cryptography.HMACSHA256]::new($Key)
+              try { return $h.ComputeHash($Data) } finally { $h.Dispose() }
+          }
+          function Join-Bytes([byte[][]]$Arrays) {
+              $length = 0
+              foreach ($array in $Arrays) { $length += $array.Length }
+              $result = [byte[]]::new($length)
+              $offset = 0
+              foreach ($array in $Arrays) {
+                  [Buffer]::BlockCopy($array, 0, $result, $offset, $array.Length)
+                  $offset += $array.Length
+              }
+              return $result
+          }
+
+          $work = Join-Path $env:RUNNER_TEMP 'wpf-audio-private'
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+          $secret = [Convert]::FromBase64String($env:PAYLOAD_KEY_B64)
+          $privateContext = [Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-X25519-V1')
+          $privateInput = Join-Bytes @($privateContext, [byte[]]@(0), $secret)
+          $privateRaw = [Security.Cryptography.SHA256]::HashData($privateInput)
+          $privatePrefix = [Convert]::FromHexString('302e020100300506032b656e04220420')
+          [IO.File]::WriteAllBytes((Join-Path $work 'private.der'), (Join-Bytes @($privatePrefix, $privateRaw)))
+
+          $ephemeralRaw = [Convert]::FromBase64String((Get-Content audio-v1.ephemeral-public.b64 -Raw).Trim())
+          $peerPrefix = [Convert]::FromHexString('302a300506032b656e032100')
+          [IO.File]::WriteAllBytes((Join-Path $work 'peer.der'), (Join-Bytes @($peerPrefix, $ephemeralRaw)))
+
+          $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
+          if ([string]::IsNullOrWhiteSpace($openssl)) {
+              $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+          }
+          if (-not (Test-Path $openssl)) { throw "OpenSSL missing: $openssl" }
+
+          & $openssl pkeyutl -derive `
+              -inkey (Join-Path $work 'private.der') -keyform DER `
+              -peerkey (Join-Path $work 'peer.der') -peerform DER `
+              -out (Join-Path $work 'shared.bin')
+          if ($LASTEXITCODE -ne 0) { throw "X25519 derive failed: $LASTEXITCODE" }
+
+          $shared = [IO.File]::ReadAllBytes((Join-Path $work 'shared.bin'))
+          $salt = [Convert]::FromBase64String((Get-Content audio-v1.salt.b64 -Raw).Trim())
+          $iv = [Convert]::FromBase64String((Get-Content audio-v1.iv.b64 -Raw).Trim())
+          $cipher = [Convert]::FromBase64String((Get-Content audio-v1.cipher.b64 -Raw).Trim())
+          $tag = [Convert]::FromBase64String((Get-Content audio-v1.tag.b64 -Raw).Trim())
+
+          $prk = Hmac-Sha256 $salt $shared
+          $info = [Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-PAYLOAD-V1')
+          $t1 = Hmac-Sha256 $prk (Join-Bytes @($info, [byte[]]@(1)))
+          $t2 = Hmac-Sha256 $prk (Join-Bytes @($t1, $info, [byte[]]@(2)))
+          $encKey = $t1
+          $macKey = $t2
+
+          $aad = Join-Bytes @([Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-V1'), [byte[]]@(0))
+          $expectedTag = Hmac-Sha256 $macKey (Join-Bytes @($aad, $ephemeralRaw, $salt, $iv, $cipher))
+          if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($expectedTag, $tag)) {
+              throw 'Payload HMAC mismatch'
+          }
+
+          $aes = [Security.Cryptography.Aes]::Create()
+          try {
+              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+              $aes.Key = $encKey
+              $aes.IV = $iv
+              $decryptor = $aes.CreateDecryptor()
+              try { $plain = $decryptor.TransformFinalBlock($cipher, 0, $cipher.Length) }
+              finally { $decryptor.Dispose() }
+          } finally { $aes.Dispose() }
+
+          $plainHash = ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($plain))).ToLowerInvariant()
+          $expectedPlainHash = (Get-Content audio-v1.plain.sha256 -Raw).Trim().ToLowerInvariant()
+          if ($plainHash -ne $expectedPlainHash) { throw "Payload SHA mismatch: $plainHash" }
+
+          $zip = Join-Path $work 'payload.zip'
+          [IO.File]::WriteAllBytes($zip, $plain)
+          $extract = Join-Path $work 'payload'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          "PAYLOAD_SHA256=$plainHash" | Set-Content -Encoding utf8 (Join-Path $work 'decrypt-receipt.txt')
+          "PAYLOAD_AUTHENTICATION=PASS" | Add-Content -Encoding utf8 (Join-Path $work 'decrypt-receipt.txt')
+          "PRIVATE_ROOT=$extract" | Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          "PRIVATE_ZIP=$zip" | Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          "PRIVATE_WORK=$work" | Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          Write-Host 'PAYLOAD_AUTHENTICATION=PASS'
+
+      - name: Run exact Windows clean-room matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'wpf-audio-evidence'
+          if (Test-Path $evidence) { Remove-Item -Recurse -Force $evidence }
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+          $runner = Join-Path $env:PRIVATE_ROOT 'wpf-audio-private-v1\run.ps1'
+          & $runner -TargetFramework '${{ matrix.tfm }}' -EvidenceDirectory $evidence 2>&1 |
+              Tee-Object -FilePath (Join-Path $evidence 'runner-console.txt')
+          if ($LASTEXITCODE -ne 0) { throw "matrix failed: $LASTEXITCODE" }
+          if (-not (Select-String -Path (Join-Path $evidence 'runner-console.txt') -SimpleMatch 'FINAL_CLEANROOM_GATE=PASS')) {
+              throw 'Final matrix marker missing'
+          }
+          "EVIDENCE_DIRECTORY=$evidence" | Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          Write-Host 'WINDOWS_CLEANROOM_MATRIX=PASS'
+
+      - name: Encrypt exact evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          function Hmac-Sha256([byte[]]$Key, [byte[]]$Data) {
+              $h = [Security.Cryptography.HMACSHA256]::new($Key)
+              try { return $h.ComputeHash($Data) } finally { $h.Dispose() }
+          }
+          function Join-Bytes([byte[][]]$Arrays) {
+              $length = 0
+              foreach ($array in $Arrays) { $length += $array.Length }
+              $result = [byte[]]::new($length)
+              $offset = 0
+              foreach ($array in $Arrays) {
+                  [Buffer]::BlockCopy($array, 0, $result, $offset, $array.Length)
+                  $offset += $array.Length
+              }
+              return $result
+          }
+
+          $stage = Join-Path $env:RUNNER_TEMP 'wpf-audio-evidence-stage'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Recurse -Force (Join-Path $env:EVIDENCE_DIRECTORY '*') $stage
+          Copy-Item -Recurse -Force (Join-Path $env:PRIVATE_ROOT 'wpf-audio-private-v1') (Join-Path $stage 'private-payload-source')
+          Copy-Item -Force (Join-Path $env:PRIVATE_WORK 'decrypt-receipt.txt') $stage
+
+          @(
+              "TARGET=${{ matrix.label }}"
+              "TFM=${{ matrix.tfm }}"
+              "SDK=${{ matrix.sdk }}"
+              "REPEAT=${{ matrix.repeat }}"
+              "GITHUB_RUN_ID=$env:GITHUB_RUN_ID"
+              "GITHUB_RUN_ATTEMPT=$env:GITHUB_RUN_ATTEMPT"
+              "GITHUB_SHA=$env:GITHUB_SHA"
+          ) | Set-Content -Encoding utf8 (Join-Path $stage 'job-receipt.txt')
+
+          Get-ChildItem -LiteralPath $stage -Recurse -File |
+              Where-Object Name -ne 'PACKAGE_SHA256SUMS.txt' |
+              Sort-Object FullName |
+              ForEach-Object {
+                  $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+                  "$hash  $($_.FullName.Substring($stage.Length + 1).Replace('\','/'))"
+              } | Set-Content -Encoding utf8 (Join-Path $stage 'PACKAGE_SHA256SUMS.txt')
+
+          $evidenceZip = Join-Path $env:RUNNER_TEMP 'evidence.zip'
+          if (Test-Path $evidenceZip) { Remove-Item -Force $evidenceZip }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $evidenceZip -CompressionLevel Optimal
+          $plain = [IO.File]::ReadAllBytes($evidenceZip)
+          $privatePayload = [IO.File]::ReadAllBytes($env:PRIVATE_ZIP)
+          $masterInput = Join-Bytes @([Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-EVIDENCE-V1'), [byte[]]@(0), $privatePayload)
+          $master = [Security.Cryptography.SHA256]::HashData($masterInput)
+          $encKey = Hmac-Sha256 $master ([Text.Encoding]::UTF8.GetBytes('enc'))
+          $macKey = Hmac-Sha256 $master ([Text.Encoding]::UTF8.GetBytes('mac'))
+          $iv = [byte[]]::new(16)
+          [Security.Cryptography.RandomNumberGenerator]::Fill($iv)
+
+          $aes = [Security.Cryptography.Aes]::Create()
+          try {
+              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+              $aes.Key = $encKey
+              $aes.IV = $iv
+              $encryptor = $aes.CreateEncryptor()
+              try { $cipher = $encryptor.TransformFinalBlock($plain, 0, $plain.Length) }
+              finally { $encryptor.Dispose() }
+          } finally { $aes.Dispose() }
+
+          $aad = Join-Bytes @([Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-EVIDENCE-V1'), [byte[]]@(0))
+          $tag = Hmac-Sha256 $macKey (Join-Bytes @($aad, $iv, $cipher))
+          $artifact = Join-Path $env:RUNNER_TEMP 'encrypted-artifact'
+          New-Item -ItemType Directory -Force -Path $artifact | Out-Null
+          [IO.File]::WriteAllBytes((Join-Path $artifact 'evidence.enc'), $cipher)
+          [IO.File]::WriteAllText((Join-Path $artifact 'evidence.iv.b64'), [Convert]::ToBase64String($iv) + "`n")
+          [IO.File]::WriteAllText((Join-Path $artifact 'evidence.tag.b64'), [Convert]::ToBase64String($tag) + "`n")
+          [IO.File]::WriteAllText((Join-Path $artifact 'evidence.plain.sha256'), ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($plain))).ToLowerInvariant() + "`n")
+          [IO.File]::WriteAllText((Join-Path $artifact 'evidence.cipher.sha256'), ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cipher))).ToLowerInvariant() + "`n")
+          [IO.File]::WriteAllText((Join-Path $artifact 'metadata.json'), (@{
+              scheme = 'AES-256-CBC+HMAC-SHA256'
+              key_derivation = 'SHA256(context || private-payload-zip), then HMAC labels'
+              target = '${{ matrix.label }}'
+              tfm = '${{ matrix.tfm }}'
+              sdk = '${{ matrix.sdk }}'
+              repeat = '${{ matrix.repeat }}'
+              run_id = $env:GITHUB_RUN_ID
+              run_attempt = $env:GITHUB_RUN_ATTEMPT
+          } | ConvertTo-Json -Depth 5) + "`n")
+          "ENCRYPTED_ARTIFACT=$artifact" | Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          Write-Host 'EVIDENCE_ENCRYPTION=PASS'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wpf-audio-${{ matrix.label }}-repeat-${{ matrix.repeat }}
+          path: ${{ env.ENCRYPTED_ARTIFACT }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove plaintext
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:PRIVATE_WORK, $env:EVIDENCE_DIRECTORY, (Join-Path $env:RUNNER_TEMP 'wpf-audio-evidence-stage'), (Join-Path $env:RUNNER_TEMP 'evidence.zip'))) {
+              if (-not [string]::IsNullOrWhiteSpace($path) -and (Test-Path $path)) {
+                  Remove-Item -Recurse -Force $path
+              }
+          }
+          Write-Host 'PLAINTEXT_CLEANUP=PASS'
