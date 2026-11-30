@@ -1,0 +1,5 @@
+schema=wpf-audio-boundary-trigger/v1
+utc=2026-11-30T22:15:00Z
+payload_sha256=2ed190867326cdded8769700d844aa0e1d78825f2fc0bca55899e73ae42e8032
+cipher_sha256=aa2f255ade9ff4bd8225319ffc08a668f9ca58157a3d0812af3d05fdd362ef86
+matrix=net10x2,net11x2
