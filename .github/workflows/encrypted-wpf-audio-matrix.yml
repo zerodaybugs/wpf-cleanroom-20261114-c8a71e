@@ -155,12 +155,15 @@ jobs:
           if (Test-Path $evidence) { Remove-Item -Recurse -Force $evidence }
           New-Item -ItemType Directory -Force -Path $evidence | Out-Null
           $runner = Join-Path $env:PRIVATE_ROOT 'wpf-audio-private-v1\run.ps1'
+          $runnerConsole = Join-Path $env:RUNNER_TEMP 'wpf-audio-runner-console.txt'
+          if (Test-Path $runnerConsole) { Remove-Item -Force $runnerConsole }
           & $runner -TargetFramework '${{ matrix.tfm }}' -EvidenceDirectory $evidence 2>&1 |
-              Tee-Object -FilePath (Join-Path $evidence 'runner-console.txt')
+              Tee-Object -FilePath $runnerConsole
           if ($LASTEXITCODE -ne 0) { throw "matrix failed: $LASTEXITCODE" }
-          if (-not (Select-String -Path (Join-Path $evidence 'runner-console.txt') -SimpleMatch 'FINAL_CLEANROOM_GATE=PASS')) {
+          if (-not (Select-String -Path $runnerConsole -SimpleMatch 'FINAL_CLEANROOM_GATE=PASS')) {
               throw 'Final matrix marker missing'
           }
+          Copy-Item -Force $runnerConsole (Join-Path $evidence 'runner-console.txt')
           "EVIDENCE_DIRECTORY=$evidence" | Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
           Write-Host 'WINDOWS_CLEANROOM_MATRIX=PASS'
 
