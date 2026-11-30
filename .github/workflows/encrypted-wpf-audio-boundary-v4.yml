@@ -82,6 +82,19 @@ jobs:
               throw 'Private parser gate marker is missing.'
           }
 
+      - name: Patch wrong-format control to native CF_WAVE format gate
+        id: control_patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $receipt = Join-Path '${{ steps.decrypt.outputs.private_work }}' 'boundary-control-patch-receipt.txt'
+          & '.github/scripts/patch-wpf-audio-boundary-controls.ps1' `
+              -PrivateRoot '${{ steps.decrypt.outputs.private_root }}' `
+              -ReceiptPath $receipt
+          if (-not (Select-String -LiteralPath $receipt -SimpleMatch 'FINAL_BOUNDARY_CONTROL_PATCH_GATE=PASS')) {
+              throw 'Boundary control patch gate marker is missing.'
+          }
+
       - name: Run exact Windows boundary matrix
         id: matrix
         shell: pwsh
@@ -105,6 +118,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Copy-Item -LiteralPath '${{ steps.normalize.outputs.receipt }}' `
               -Destination (Join-Path '${{ steps.matrix.outputs.evidence_directory }}' 'private-parser-normalization-receipt.txt') `
+              -Force
+          Copy-Item -LiteralPath '${{ steps.control_patch.outputs.receipt }}' `
+              -Destination (Join-Path '${{ steps.matrix.outputs.evidence_directory }}' 'boundary-control-patch-receipt.txt') `
               -Force
           $artifact = Join-Path $env:RUNNER_TEMP 'encrypted-wpf-audio-boundary-artifact'
           & '.github/scripts/package-wpf-audio-boundary-evidence.ps1' `
@@ -137,6 +153,7 @@ jobs:
           Write-Host 'FINAL_JOB_GATE=PASS'
           Write-Host 'TYPED_CONTROL=FAIL_CLOSED'
           Write-Host 'BENIGN_WAV_CONTROL=PASS'
+          Write-Host 'WRONG_FORMAT_CONTROL=NATIVE_CF_WAVE_ABSENCE_PASS'
 
       - name: Remove plaintext
         if: always()
