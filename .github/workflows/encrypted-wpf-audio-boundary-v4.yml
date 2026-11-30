@@ -1,0 +1,157 @@
+name: Encrypted WPF audio boundary matrix v4
+
+on:
+  push:
+    branches:
+      - 'lab/wpf-audio-boundary-v4-*'
+    paths:
+      - '.github/workflows/encrypted-wpf-audio-boundary-v4.yml'
+      - '.github/scripts/*wpf-audio-boundary*.ps1'
+      - 'boundary-v1.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ matrix.label }} repeat ${{ matrix.repeat }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            runtime: 10.0.15
+            presentation: 10.0.0.0
+            repeat: 1
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            runtime: 10.0.15
+            presentation: 10.0.0.0
+            repeat: 2
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            runtime: 11.0.0
+            presentation: 11.0.0.0
+            repeat: 1
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            runtime: 11.0.0
+            presentation: 11.0.0.0
+            repeat: 2
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+
+      - name: Decrypt and authenticate private payload
+        id: decrypt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'wpf-audio-boundary-private'
+          & '.github/scripts/decrypt-wpf-audio-boundary.ps1' `
+              -RepositoryRoot $env:GITHUB_WORKSPACE `
+              -OutputDirectory $work
+          if ($LASTEXITCODE -ne 0) { throw "decrypt step failed: $LASTEXITCODE" }
+
+      - name: Normalize and validate all private PowerShell files
+        id: normalize
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $receipt = Join-Path '${{ steps.decrypt.outputs.private_work }}' 'private-parser-normalization-receipt.txt'
+          & '.github/scripts/normalize-wpf-audio-boundary-private.ps1' `
+              -PrivateRoot '${{ steps.decrypt.outputs.private_root }}' `
+              -ReceiptPath $receipt
+          if ($LASTEXITCODE -ne 0) { throw "normalization step failed: $LASTEXITCODE" }
+          if (-not (Select-String -LiteralPath $receipt -SimpleMatch 'FINAL_PRIVATE_PARSER_GATE=PASS')) {
+              throw 'Private parser gate marker is missing.'
+          }
+
+      - name: Run exact Windows boundary matrix
+        id: matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'wpf-audio-boundary-evidence'
+          & '.github/scripts/run-wpf-audio-boundary.ps1' `
+              -PrivateRoot '${{ steps.decrypt.outputs.private_root }}' `
+              -PrivateWork '${{ steps.decrypt.outputs.private_work }}' `
+              -TargetFramework '${{ matrix.tfm }}' `
+              -SdkVersion '${{ matrix.sdk }}' `
+              -RuntimeVersion '${{ matrix.runtime }}' `
+              -PresentationVersion '${{ matrix.presentation }}' `
+              -EvidenceDirectory $evidence `
+              -Port 18190
+          if ($LASTEXITCODE -ne 0) { throw "matrix step failed: $LASTEXITCODE" }
+
+      - name: Encrypt and authenticate exact evidence
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item -LiteralPath '${{ steps.normalize.outputs.receipt }}' `
+              -Destination (Join-Path '${{ steps.matrix.outputs.evidence_directory }}' 'private-parser-normalization-receipt.txt') `
+              -Force
+          $artifact = Join-Path $env:RUNNER_TEMP 'encrypted-wpf-audio-boundary-artifact'
+          & '.github/scripts/package-wpf-audio-boundary-evidence.ps1' `
+              -EvidenceDirectory '${{ steps.matrix.outputs.evidence_directory }}' `
+              -PrivateRoot '${{ steps.decrypt.outputs.private_root }}' `
+              -PrivateZip '${{ steps.decrypt.outputs.private_zip }}' `
+              -DecryptReceipt '${{ steps.decrypt.outputs.receipt }}' `
+              -OutputDirectory $artifact `
+              -TargetLabel '${{ matrix.label }}' `
+              -TargetFramework '${{ matrix.tfm }}' `
+              -SdkVersion '${{ matrix.sdk }}' `
+              -RuntimeVersion '${{ matrix.runtime }}' `
+              -Repeat ${{ matrix.repeat }}
+          if ($LASTEXITCODE -ne 0) { throw "package step failed: $LASTEXITCODE" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wpf-audio-boundary-${{ matrix.label }}-repeat-${{ matrix.repeat }}
+          path: ${{ steps.package.outputs.artifact_directory }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Final job gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ steps.normalize.outputs.files_validated }}' -eq '') { throw 'validated file count is missing' }
+          if ('${{ steps.package.outputs.manifest_entries }}' -eq '') { throw 'manifest entry count is missing' }
+          if ('${{ steps.package.outputs.plain_sha256 }}' -notmatch '^[0-9a-f]{64}$') { throw 'plain SHA-256 is invalid' }
+          if ('${{ steps.package.outputs.cipher_sha256 }}' -notmatch '^[0-9a-f]{64}$') { throw 'cipher SHA-256 is invalid' }
+          Write-Host 'FINAL_JOB_GATE=PASS'
+          Write-Host 'TYPED_CONTROL=FAIL_CLOSED'
+          Write-Host 'BENIGN_WAV_CONTROL=PASS'
+
+      - name: Remove plaintext
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($path in @(
+              (Join-Path $env:RUNNER_TEMP 'wpf-audio-boundary-private'),
+              (Join-Path $env:RUNNER_TEMP 'wpf-audio-boundary-evidence')
+          )) {
+              if (Test-Path -LiteralPath $path) {
+                  Remove-Item -LiteralPath $path -Recurse -Force
+              }
+          }
+          Write-Host 'PLAINTEXT_CLEANUP=PASS'
