@@ -115,7 +115,9 @@ jobs:
 
           $aad = Join-Bytes @([Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-V1'), [byte[]]@(0))
           $expectedTag = Hmac-Sha256 $macKey (Join-Bytes @($aad, $ephemeralRaw, $salt, $iv, $cipher))
-          if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($expectedTag, $tag)) {
+          $expectedTagHex = [Convert]::ToHexString([byte[]]$expectedTag)
+          $actualTagHex = [Convert]::ToHexString([byte[]]$tag)
+          if (-not [string]::Equals($expectedTagHex, $actualTagHex, [StringComparison]::Ordinal)) {
               throw 'Payload HMAC mismatch'
           }
 
