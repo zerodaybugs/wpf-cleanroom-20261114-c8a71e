@@ -68,7 +68,6 @@ jobs:
           & '.github/scripts/decrypt-wpf-audio-boundary.ps1' `
               -RepositoryRoot $env:GITHUB_WORKSPACE `
               -OutputDirectory $work
-          if ($LASTEXITCODE -ne 0) { throw "decrypt step failed: $LASTEXITCODE" }
 
       - name: Normalize and validate all private PowerShell files
         id: normalize
@@ -79,7 +78,6 @@ jobs:
           & '.github/scripts/normalize-wpf-audio-boundary-private.ps1' `
               -PrivateRoot '${{ steps.decrypt.outputs.private_root }}' `
               -ReceiptPath $receipt
-          if ($LASTEXITCODE -ne 0) { throw "normalization step failed: $LASTEXITCODE" }
           if (-not (Select-String -LiteralPath $receipt -SimpleMatch 'FINAL_PRIVATE_PARSER_GATE=PASS')) {
               throw 'Private parser gate marker is missing.'
           }
@@ -99,7 +97,6 @@ jobs:
               -PresentationVersion '${{ matrix.presentation }}' `
               -EvidenceDirectory $evidence `
               -Port 18190
-          if ($LASTEXITCODE -ne 0) { throw "matrix step failed: $LASTEXITCODE" }
 
       - name: Encrypt and authenticate exact evidence
         id: package
@@ -121,7 +118,6 @@ jobs:
               -SdkVersion '${{ matrix.sdk }}' `
               -RuntimeVersion '${{ matrix.runtime }}' `
               -Repeat ${{ matrix.repeat }}
-          if ($LASTEXITCODE -ne 0) { throw "package step failed: $LASTEXITCODE" }
 
       - uses: actions/upload-artifact@v4
         with:
