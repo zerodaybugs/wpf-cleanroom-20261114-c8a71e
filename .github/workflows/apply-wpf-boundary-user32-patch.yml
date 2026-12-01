@@ -21,68 +21,17 @@ jobs:
           ref: lab/wpf-audio-boundary-v1-lowmedium-v2-20261201-a1
           fetch-depth: 1
 
-      - name: Patch encrypted boundary workflow
-        shell: python
+      - name: Apply audited workflow diff
+        shell: bash
         run: |
-          from pathlib import Path
-          import hashlib
-
-          path = Path('.github/workflows/encrypted-wpf-audio-boundary.yml')
-          text = path.read_text(encoding='utf-8')
-          anchor = """          $runner = Join-Path $env:PRIVATE_ROOT 'wpf_audio_boundary_v1\\run.ps1'\n          & $runner `\n"""
-          replacement = """          $privateSourceRoot = Join-Path $env:PRIVATE_ROOT 'wpf_audio_boundary_v1'
-          $runner = Join-Path $privateSourceRoot 'run.ps1'
-          $runnerText = Get-Content -LiteralPath $runner -Raw
-          $unicodeAnchor = '/DUNICODE /D_UNICODE /utf-8'
-          $linkAnchor = 'ole32.lib advapi32.lib uuid.lib"'
-          $unicodeCount = ([regex]::Matches($runnerText, [regex]::Escape($unicodeAnchor))).Count
-          $linkCount = ([regex]::Matches($runnerText, [regex]::Escape($linkAnchor))).Count
-          if ($unicodeCount -ne 2) { throw "Unexpected Unicode compile-anchor count: $unicodeCount" }
-          if ($linkCount -ne 1) { throw "Unexpected producer link-anchor count: $linkCount" }
-          $originalRunnerSha = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
-          $patchedRunnerText = $runnerText.Replace($unicodeAnchor, '/utf-8').Replace($linkAnchor, 'ole32.lib advapi32.lib uuid.lib user32.lib"')
-          Set-Content -LiteralPath $runner -Value $patchedRunnerText -Encoding utf8 -NoNewline
-          $patchedRunnerSha = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($patchedRunnerSha -eq $originalRunnerSha) { throw 'Runner patch produced no change' }
-
-          $sourceManifest = Join-Path $privateSourceRoot 'SOURCE_SHA256SUMS.txt'
-          $manifestMatchCount = 0
-          $patchedManifestLines = foreach ($line in Get-Content -LiteralPath $sourceManifest) {
-              if ($line -match '^[0-9a-f]{64}  run\\.ps1$') {
-                  $manifestMatchCount++
-                  "$patchedRunnerSha  run.ps1"
-              }
-              else {
-                  $line
-              }
-          }
-          if ($manifestMatchCount -ne 1) { throw "Unexpected run.ps1 source-manifest count: $manifestMatchCount" }
-          $patchedManifestLines | Set-Content -LiteralPath $sourceManifest -Encoding ascii
-          $patchedSourceManifestSha = (Get-FileHash -LiteralPath $sourceManifest -Algorithm SHA256).Hash.ToLowerInvariant()
-
-          @(
-              "SCHEMA=wpf-boundary-workflow-runner-patch/v1"
-              "GITHUB_SHA=$env:GITHUB_SHA"
-              "ORIGINAL_RUNNER_SHA256=$originalRunnerSha"
-              "PATCHED_RUNNER_SHA256=$patchedRunnerSha"
-              "PATCHED_SOURCE_MANIFEST_SHA256=$patchedSourceManifestSha"
-              "UNICODE_ANCHOR_COUNT=$unicodeCount"
-              "LINK_ANCHOR_COUNT=$linkCount"
-              'PATCH_UNICODE_DEFINES=REMOVED'
-              'PATCH_USER32_LINK=ADDED'
-              'WORKFLOW_RUNNER_PATCH_GATE=PASS'
-          ) | Set-Content -LiteralPath (Join-Path $privateSourceRoot 'WORKFLOW_PATCH_RECEIPT.txt') -Encoding ascii
-          Write-Host "WORKFLOW_RUNNER_PATCH_GATE=PASS patched_sha256=$patchedRunnerSha"
-
-          & $runner `
-"""
-          if text.count(anchor) != 1:
-              raise SystemExit(f'runner anchor count was {text.count(anchor)}, expected 1')
-          patched = text.replace(anchor, replacement)
-          path.write_text(patched, encoding='utf-8', newline='\n')
-          print('WORKFLOW_PATCH_FILE_GATE=PASS')
-          print('OLD_SHA256=' + hashlib.sha256(text.encode()).hexdigest())
-          print('NEW_SHA256=' + hashlib.sha256(patched.encode()).hexdigest())
+          set -euo pipefail
+          cat <<'PATCH_B64' | base64 -d > /tmp/wpf-boundary-workflow.patch
+          ZGlmZiAtLWdpdCBhLy5naXRodWIvd29ya2Zsb3dzL2VuY3J5cHRlZC13cGYtYXVkaW8tYm91bmRhcnkueW1sIGIvLmdpdGh1Yi93b3JrZmxvd3MvZW5jcnlwdGVkLXdwZi1hdWRpby1ib3VuZGFyeS55bWwKaW5kZXggNWQ2Y2JjZC4uMTAwYTIzOSAxMDA2NDQKLS0tIGEvLmdpdGh1Yi93b3JrZmxvd3MvZW5jcnlwdGVkLXdwZi1hdWRpby1ib3VuZGFyeS55bWwKKysrIGIvLmdpdGh1Yi93b3JrZmxvd3MvZW5jcnlwdGVkLXdwZi1hdWRpby1ib3VuZGFyeS55bWwKQEAgLTE2OSw3ICsxNjksNTAgQEAgam9iczoKICAgICAgICAgICBpZiAoVGVzdC1QYXRoICRldmlkZW5jZSkgeyBSZW1vdmUtSXRlbSAtUmVjdXJzZSAtRm9yY2UgJGV2aWRlbmNlIH0KICAgICAgICAgICBpZiAoVGVzdC1QYXRoICRydW5uZXJDb25zb2xlKSB7IFJlbW92ZS1JdGVtIC1Gb3JjZSAkcnVubmVyQ29uc29sZSB9CiAgICAgICAgICAgTmV3LUl0ZW0gLUl0ZW1UeXBlIERpcmVjdG9yeSAtRm9yY2UgLVBhdGggJGV2aWRlbmNlIHwgT3V0LU51bGwKLSAgICAgICAgICAkcnVubmVyID0gSm9pbi1QYXRoICRlbnY6UFJJVkFURV9ST09UICd3cGZfYXVkaW9fYm91bmRhcnlfdjFccnVuLnBzMScKKyAgICAgICAgICAkcHJpdmF0ZVNvdXJjZVJvb3QgPSBKb2luLVBhdGggJGVudjpQUklWQVRFX1JPT1QgJ3dwZl9hdWRpb19ib3VuZGFyeV92MScKKyAgICAgICAgICAkcnVubmVyID0gSm9pbi1QYXRoICRwcml2YXRlU291cmNlUm9vdCAncnVuLnBzMScKKyAgICAgICAgICAkcnVubmVyVGV4dCA9IEdldC1Db250ZW50IC1MaXRlcmFsUGF0aCAkcnVubmVyIC1SYXcKKyAgICAgICAgICAkdW5pY29kZUFuY2hvciA9ICcvRFVOSUNPREUgL0RfVU5JQ09ERSAvdXRmLTgnCisgICAgICAgICAgJGxpbmtBbmNob3IgPSAnb2xlMzIubGliIGFkdmFwaTMyLmxpYiB1dWlkLmxpYiInCisgICAgICAgICAgJHVuaWNvZGVDb3VudCA9IChbcmVnZXhdOjpNYXRjaGVzKCRydW5uZXJUZXh0LCBbcmVnZXhdOjpFc2NhcGUoJHVuaWNvZGVBbmNob3IpKSkuQ291bnQKKyAgICAgICAgICAkbGlua0NvdW50ID0gKFtyZWdleF06Ok1hdGNoZXMoJHJ1bm5lclRleHQsIFtyZWdleF06OkVzY2FwZSgkbGlua0FuY2hvcikpKS5Db3VudAorICAgICAgICAgIGlmICgkdW5pY29kZUNvdW50IC1uZSAyKSB7IHRocm93ICJVbmV4cGVjdGVkIFVuaWNvZGUgY29tcGlsZS1hbmNob3IgY291bnQ6ICR1bmljb2RlQ291bnQiIH0KKyAgICAgICAgICBpZiAoJGxpbmtDb3VudCAtbmUgMSkgeyB0aHJvdyAiVW5leHBlY3RlZCBwcm9kdWNlciBsaW5rLWFuY2hvciBjb3VudDogJGxpbmtDb3VudCIgfQorICAgICAgICAgICRvcmlnaW5hbFJ1bm5lclNoYSA9IChHZXQtRmlsZUhhc2ggLUxpdGVyYWxQYXRoICRydW5uZXIgLUFsZ29yaXRobSBTSEEyNTYpLkhhc2guVG9Mb3dlckludmFyaWFudCgpCisgICAgICAgICAgJHBhdGNoZWRSdW5uZXJUZXh0ID0gJHJ1bm5lclRleHQuUmVwbGFjZSgkdW5pY29kZUFuY2hvciwgJy91dGYtOCcpLlJlcGxhY2UoJGxpbmtBbmNob3IsICdvbGUzMi5saWIgYWR2YXBpMzIubGliIHV1aWQubGliIHVzZXIzMi5saWIiJykKKyAgICAgICAgICBTZXQtQ29udGVudCAtTGl0ZXJhbFBhdGggJHJ1bm5lciAtVmFsdWUgJHBhdGNoZWRSdW5uZXJUZXh0IC1FbmNvZGluZyB1dGY4IC1Ob05ld2xpbmUKKyAgICAgICAgICAkcGF0Y2hlZFJ1bm5lclNoYSA9IChHZXQtRmlsZUhhc2ggLUxpdGVyYWxQYXRoICRydW5uZXIgLUFsZ29yaXRobSBTSEEyNTYpLkhhc2guVG9Mb3dlckludmFyaWFudCgpCisgICAgICAgICAgaWYgKCRwYXRjaGVkUnVubmVyU2hhIC1lcSAkb3JpZ2luYWxSdW5uZXJTaGEpIHsgdGhyb3cgJ1J1bm5lciBwYXRjaCBwcm9kdWNlZCBubyBjaGFuZ2UnIH0KKworICAgICAgICAgICRzb3VyY2VNYW5pZmVzdCA9IEpvaW4tUGF0aCAkcHJpdmF0ZVNvdXJjZVJvb3QgJ1NPVVJDRV9TSEEyNTZTVU1TLnR4dCcKKyAgICAgICAgICAkbWFuaWZlc3RNYXRjaENvdW50ID0gMAorICAgICAgICAgICRwYXRjaGVkTWFuaWZlc3RMaW5lcyA9IGZvcmVhY2ggKCRsaW5lIGluIEdldC1Db250ZW50IC1MaXRlcmFsUGF0aCAkc291cmNlTWFuaWZlc3QpIHsKKyAgICAgICAgICAgICAgaWYgKCRsaW5lIC1tYXRjaCAnXlswLTlhLWZdezY0fSAgcnVuXC5wczEkJykgeworICAgICAgICAgICAgICAgICAgJG1hbmlmZXN0TWF0Y2hDb3VudCsrCisgICAgICAgICAgICAgICAgICAiJHBhdGNoZWRSdW5uZXJTaGEgIHJ1bi5wczEiCisgICAgICAgICAgICAgIH0KKyAgICAgICAgICAgICAgZWxzZSB7CisgICAgICAgICAgICAgICAgICAkbGluZQorICAgICAgICAgICAgICB9CisgICAgICAgICAgfQorICAgICAgICAgIGlmICgkbWFuaWZlc3RNYXRjaENvdW50IC1uZSAxKSB7IHRocm93ICJVbmV4cGVjdGVkIHJ1bi5wczEgc291cmNlLW1hbmlmZXN0IGNvdW50OiAkbWFuaWZlc3RNYXRjaENvdW50IiB9CisgICAgICAgICAgJHBhdGNoZWRNYW5pZmVzdExpbmVzIHwgU2V0LUNvbnRlbnQgLUxpdGVyYWxQYXRoICRzb3VyY2VNYW5pZmVzdCAtRW5jb2RpbmcgYXNjaWkKKyAgICAgICAgICAkcGF0Y2hlZFNvdXJjZU1hbmlmZXN0U2hhID0gKEdldC1GaWxlSGFzaCAtTGl0ZXJhbFBhdGggJHNvdXJjZU1hbmlmZXN0IC1BbGdvcml0aG0gU0hBMjU2KS5IYXNoLlRvTG93ZXJJbnZhcmlhbnQoKQorCisgICAgICAgICAgQCgKKyAgICAgICAgICAgICAgIlNDSEVNQT13cGYtYm91bmRhcnktd29ya2Zsb3ctcnVubmVyLXBhdGNoL3YxIgorICAgICAgICAgICAgICAiR0lUSFVCX1NIQT0kZW52OkdJVEhVQl9TSEEiCisgICAgICAgICAgICAgICJPUklHSU5BTF9SVU5ORVJfU0hBMjU2PSRvcmlnaW5hbFJ1bm5lclNoYSIKKyAgICAgICAgICAgICAgIlBBVENIRURfUlVOTkVSX1NIQTI1Nj0kcGF0Y2hlZFJ1bm5lclNoYSIKKyAgICAgICAgICAgICAgIlBBVENIRURfU09VUkNFX01BTklGRVNUX1NIQTI1Nj0kcGF0Y2hlZFNvdXJjZU1hbmlmZXN0U2hhIgorICAgICAgICAgICAgICAiVU5JQ09ERV9BTkNIT1JfQ09VTlQ9JHVuaWNvZGVDb3VudCIKKyAgICAgICAgICAgICAgIkxJTktfQU5DSE9SX0NPVU5UPSRsaW5rQ291bnQiCisgICAgICAgICAgICAgICdQQVRDSF9VTklDT0RFX0RFRklORVM9UkVNT1ZFRCcKKyAgICAgICAgICAgICAgJ1BBVENIX1VTRVIzMl9MSU5LPUFEREVEJworICAgICAgICAgICAgICAnV09SS0ZMT1dfUlVOTkVSX1BBVENIX0dBVEU9UEFTUycKKyAgICAgICAgICApIHwgU2V0LUNvbnRlbnQgLUxpdGVyYWxQYXRoIChKb2luLVBhdGggJHByaXZhdGVTb3VyY2VSb290ICdXT1JLRkxPV19QQVRDSF9SRUNFSVBULnR4dCcpIC1FbmNvZGluZyBhc2NpaQorICAgICAgICAgIFdyaXRlLUhvc3QgIldPUktGTE9XX1JVTk5FUl9QQVRDSF9HQVRFPVBBU1MgcGF0Y2hlZF9zaGEyNTY9JHBhdGNoZWRSdW5uZXJTaGEiCisKICAgICAgICAgICAmICRydW5uZXIgYAogICAgICAgICAgICAgICAtVGFyZ2V0RnJhbWV3b3JrICcke3sgbWF0cml4LnRmbSB9fScgYAogICAgICAgICAgICAgICAtU2RrVmVyc2lvbiAnJHt7IG1hdHJpeC5zZGsgfX0nIGAK          PATCH_B64
+          test "$(sha256sum /tmp/wpf-boundary-workflow.patch | cut -d' ' -f1)" = "6d507cce5ec6c75bb7545d04382d859e33fd93a266cfbeecb4f76eec988c5b58"
+          git apply --check /tmp/wpf-boundary-workflow.patch
+          git apply /tmp/wpf-boundary-workflow.patch
+          git diff --check
+          echo 'WORKFLOW_DIFF_APPLY_GATE=PASS'
 
       - name: Commit patched workflow
         shell: bash
