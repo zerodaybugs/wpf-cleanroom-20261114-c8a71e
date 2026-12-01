@@ -1,48 +1,147 @@
 name: Encrypted CookieContainer matrix
+
 on:
   push:
-    branches: ['lab/cookiecontainer-final-v1-*']
-    paths: ['.github/workflows/encrypted-cookiecontainer-matrix.yml','cookie-v1.*','tools/cookie-*.ps1']
+    branches:
+      - 'lab/cookiecontainer-final-v1-*'
+    paths:
+      - '.github/workflows/encrypted-cookiecontainer-matrix.yml'
+      - 'cookie-v1.*'
+      - 'tools/cookie-*.ps1'
   workflow_dispatch:
-permissions: { contents: read }
+
+permissions:
+  contents: read
+
 jobs:
   validate:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { label: win2022-net10, os: windows-2022, sdk: 10.0.404, tfm: net10.0, runtime: 10.0.15, aspnet: 10.0.15 }
-          - { label: win2025-net10, os: windows-2025, sdk: 10.0.404, tfm: net10.0, runtime: 10.0.15, aspnet: 10.0.15 }
-          - { label: win2022-net11, os: windows-2022, sdk: 11.0.100, tfm: net11.0, runtime: 11.0.0, aspnet: 11.0.0 }
-          - { label: win2025-net11, os: windows-2025, sdk: 11.0.100, tfm: net11.0, runtime: 11.0.0, aspnet: 11.0.0 }
+          - label: win2022-net10
+            os: windows-2022
+            sdk: 10.0.404
+            tfm: net10.0
+            runtime: 10.0.15
+            aspnet: 10.0.15
+          - label: win2025-net10
+            os: windows-2025
+            sdk: 10.0.404
+            tfm: net10.0
+            runtime: 10.0.15
+            aspnet: 10.0.15
+          - label: win2022-net11
+            os: windows-2022
+            sdk: 11.0.100
+            tfm: net11.0
+            runtime: 11.0.0
+            aspnet: 11.0.0
+          - label: win2025-net11
+            os: windows-2025
+            sdk: 11.0.100
+            tfm: net11.0
+            runtime: 11.0.0
+            aspnet: 11.0.0
+
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: '${{ matrix.sdk }}' }
-      - name: Decrypt payload
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+
+      - name: Decrypt and authenticate private payload
         shell: pwsh
-        env: { PAYLOAD_KEY_B64: '${{ secrets.PAYLOAD_KEY_B64 }}' }
+        env:
+          PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
         run: |
-          $w=Join-Path $env:RUNNER_TEMP 'cookie-private'
-          & .\tools\cookie-decrypt.ps1 -SecretB64 $env:PAYLOAD_KEY_B64 -Prefix cookie-v1 -OutDir $w
-          "PRIVATE_ROOT=$(Join-Path $w 'payload')"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          "PRIVATE_ZIP=$(Join-Path $w 'payload.zip')"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          "PRIVATE_WORK=$w"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - name: Run and encrypt evidence
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'cookie-private'
+          & .\tools\cookie-decrypt.ps1 `
+            -SecretB64 $env:PAYLOAD_KEY_B64 `
+            -Prefix cookie-v1 `
+            -OutDir $work
+          "PRIVATE_ROOT=$(Join-Path $work 'payload')" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PRIVATE_ZIP=$(Join-Path $work 'payload.zip')" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PRIVATE_WORK=$work" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Write-Host 'PAYLOAD_AUTHENTICATION=PASS'
+
+      - name: Run exact Windows clean-room gate
         shell: pwsh
         run: |
-          $e=Join-Path $env:RUNNER_TEMP 'cookie-evidence';$c=Join-Path $env:RUNNER_TEMP 'cookie-console.txt'
-          $r=Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1\run.ps1'
-          & $r -TargetFramework '${{ matrix.tfm }}' -ExpectedSdk '${{ matrix.sdk }}' -ExpectedRuntime '${{ matrix.runtime }}' -ExpectedAspNet '${{ matrix.aspnet }}' -EvidenceDirectory $e *>&1|Tee-Object $c
-          if($LASTEXITCODE-ne 0){throw 'runner failed'};if(!(Select-String $c 'FINAL_CLEANROOM_GATE=PASS' -SimpleMatch)){throw 'gate missing'}
-          Copy-Item $c (Join-Path $e 'runner-console.txt');Copy-Item -Recurse (Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1') (Join-Path $e 'private-payload-source');Copy-Item (Join-Path $env:PRIVATE_WORK 'decrypt-receipt.txt') $e
-          $a=Join-Path $env:RUNNER_TEMP 'cookie-artifact';& .\tools\cookie-encrypt-evidence.ps1 -EvidenceDirectory $e -PayloadZip $env:PRIVATE_ZIP -ArtifactDirectory $a -Label '${{ matrix.label }}'
-          "ARTIFACT=$a"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'cookie-evidence'
+          $console = Join-Path $env:RUNNER_TEMP 'cookie-console.txt'
+          if (Test-Path -LiteralPath $evidence) { Remove-Item -LiteralPath $evidence -Recurse -Force }
+          if (Test-Path -LiteralPath $console) { Remove-Item -LiteralPath $console -Force }
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+
+          $runner = Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1\run.ps1'
+          & $runner `
+            -TargetFramework '${{ matrix.tfm }}' `
+            -ExpectedSdk '${{ matrix.sdk }}' `
+            -ExpectedRuntime '${{ matrix.runtime }}' `
+            -ExpectedAspNet '${{ matrix.aspnet }}' `
+            -EvidenceDirectory $evidence *>&1 | Tee-Object -FilePath $console
+
+          if ($LASTEXITCODE -ne 0) { throw "Private runner failed: $LASTEXITCODE" }
+          if (-not (Select-String -LiteralPath $console -SimpleMatch 'FINAL_CLEANROOM_GATE=PASS')) {
+            throw 'Final clean-room marker missing'
+          }
+
+          $summaryPath = Join-Path $evidence 'summary.json'
+          if (-not (Test-Path -LiteralPath $summaryPath)) { throw 'summary.json missing' }
+          $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+          if ($summary.final_gate -ne 'PASS') { throw "Summary final gate failed: $($summary.final_gate)" }
+          if ($summary.vulnerable_result -ne 'VULNERABLE') { throw 'Vulnerable lane did not reproduce' }
+          if ($summary.fixed_result -ne 'FIXED') { throw 'Fixed control did not fail closed' }
+          if ($summary.negative_result -ne 'NEGATIVE_CONTROL_OK') { throw 'Negative control failed' }
+          if (-not $summary.cross_account_marker_readback) { throw 'Cross-account marker readback missing' }
+
+          Copy-Item -LiteralPath $console -Destination (Join-Path $evidence 'runner-console.txt') -Force
+          Copy-Item -LiteralPath (Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1') `
+            -Destination (Join-Path $evidence 'private-payload-source') -Recurse -Force
+          Copy-Item -LiteralPath (Join-Path $env:PRIVATE_WORK 'decrypt-receipt.txt') `
+            -Destination $evidence -Force
+
+          "EVIDENCE_DIRECTORY=$evidence" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Write-Host 'WINDOWS_CLEANROOM_GATE=PASS'
+
+      - name: Encrypt and authenticate evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artifact = Join-Path $env:RUNNER_TEMP 'cookie-artifact'
+          & .\tools\cookie-encrypt-evidence.ps1 `
+            -EvidenceDirectory $env:EVIDENCE_DIRECTORY `
+            -PayloadZip $env:PRIVATE_ZIP `
+            -ArtifactDirectory $artifact `
+            -Label '${{ matrix.label }}'
+          "ARTIFACT=$artifact" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       - uses: actions/upload-artifact@v4
-        with: { name: 'cookiecontainer-${{ matrix.label }}', path: '${{ env.ARTIFACT }}', if-no-files-found: error, retention-days: 30 }
-      - if: always()
+        with:
+          name: cookiecontainer-${{ matrix.label }}
+          path: ${{ env.ARTIFACT }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove plaintext
+        if: always()
         shell: pwsh
         run: |
-          Remove-Item -Recurse -Force $env:PRIVATE_WORK,$env:ARTIFACT,(Join-Path $env:RUNNER_TEMP 'cookie-evidence') -ErrorAction SilentlyContinue
+          foreach ($candidate in @(
+            $env:PRIVATE_WORK,
+            $env:EVIDENCE_DIRECTORY,
+            $env:ARTIFACT,
+            (Join-Path $env:RUNNER_TEMP 'cookie-console.txt')
+          )) {
+            if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate)) {
+              Remove-Item -LiteralPath $candidate -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Write-Host 'PLAINTEXT_CLEANUP=PASS'
