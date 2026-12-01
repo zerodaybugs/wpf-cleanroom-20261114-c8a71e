@@ -1,0 +1,97 @@
+name: Apply WPF boundary User32 patch
+
+on:
+  push:
+    branches:
+      - 'lab/wpf-audio-boundary-v1-lowmedium-v2-20261201-a1'
+    paths:
+      - '.github/workflows/apply-wpf-boundary-user32-patch.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: lab/wpf-audio-boundary-v1-lowmedium-v2-20261201-a1
+          fetch-depth: 1
+
+      - name: Patch encrypted boundary workflow
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib
+
+          path = Path('.github/workflows/encrypted-wpf-audio-boundary.yml')
+          text = path.read_text(encoding='utf-8')
+          anchor = """          $runner = Join-Path $env:PRIVATE_ROOT 'wpf_audio_boundary_v1\\run.ps1'\n          & $runner `\n"""
+          replacement = """          $privateSourceRoot = Join-Path $env:PRIVATE_ROOT 'wpf_audio_boundary_v1'
+          $runner = Join-Path $privateSourceRoot 'run.ps1'
+          $runnerText = Get-Content -LiteralPath $runner -Raw
+          $unicodeAnchor = '/DUNICODE /D_UNICODE /utf-8'
+          $linkAnchor = 'ole32.lib advapi32.lib uuid.lib"'
+          $unicodeCount = ([regex]::Matches($runnerText, [regex]::Escape($unicodeAnchor))).Count
+          $linkCount = ([regex]::Matches($runnerText, [regex]::Escape($linkAnchor))).Count
+          if ($unicodeCount -ne 2) { throw "Unexpected Unicode compile-anchor count: $unicodeCount" }
+          if ($linkCount -ne 1) { throw "Unexpected producer link-anchor count: $linkCount" }
+          $originalRunnerSha = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
+          $patchedRunnerText = $runnerText.Replace($unicodeAnchor, '/utf-8').Replace($linkAnchor, 'ole32.lib advapi32.lib uuid.lib user32.lib"')
+          Set-Content -LiteralPath $runner -Value $patchedRunnerText -Encoding utf8 -NoNewline
+          $patchedRunnerSha = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($patchedRunnerSha -eq $originalRunnerSha) { throw 'Runner patch produced no change' }
+
+          $sourceManifest = Join-Path $privateSourceRoot 'SOURCE_SHA256SUMS.txt'
+          $manifestMatchCount = 0
+          $patchedManifestLines = foreach ($line in Get-Content -LiteralPath $sourceManifest) {
+              if ($line -match '^[0-9a-f]{64}  run\\.ps1$') {
+                  $manifestMatchCount++
+                  "$patchedRunnerSha  run.ps1"
+              }
+              else {
+                  $line
+              }
+          }
+          if ($manifestMatchCount -ne 1) { throw "Unexpected run.ps1 source-manifest count: $manifestMatchCount" }
+          $patchedManifestLines | Set-Content -LiteralPath $sourceManifest -Encoding ascii
+          $patchedSourceManifestSha = (Get-FileHash -LiteralPath $sourceManifest -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          @(
+              "SCHEMA=wpf-boundary-workflow-runner-patch/v1"
+              "GITHUB_SHA=$env:GITHUB_SHA"
+              "ORIGINAL_RUNNER_SHA256=$originalRunnerSha"
+              "PATCHED_RUNNER_SHA256=$patchedRunnerSha"
+              "PATCHED_SOURCE_MANIFEST_SHA256=$patchedSourceManifestSha"
+              "UNICODE_ANCHOR_COUNT=$unicodeCount"
+              "LINK_ANCHOR_COUNT=$linkCount"
+              'PATCH_UNICODE_DEFINES=REMOVED'
+              'PATCH_USER32_LINK=ADDED'
+              'WORKFLOW_RUNNER_PATCH_GATE=PASS'
+          ) | Set-Content -LiteralPath (Join-Path $privateSourceRoot 'WORKFLOW_PATCH_RECEIPT.txt') -Encoding ascii
+          Write-Host "WORKFLOW_RUNNER_PATCH_GATE=PASS patched_sha256=$patchedRunnerSha"
+
+          & $runner `
+"""
+          if text.count(anchor) != 1:
+              raise SystemExit(f'runner anchor count was {text.count(anchor)}, expected 1')
+          patched = text.replace(anchor, replacement)
+          path.write_text(patched, encoding='utf-8', newline='\n')
+          print('WORKFLOW_PATCH_FILE_GATE=PASS')
+          print('OLD_SHA256=' + hashlib.sha256(text.encode()).hexdigest())
+          print('NEW_SHA256=' + hashlib.sha256(patched.encode()).hexdigest())
+
+      - name: Commit patched workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'WPF boundary patch bot'
+          git config user.email '80965714+zerodaybugs@users.noreply.github.com'
+          git add .github/workflows/encrypted-wpf-audio-boundary.yml
+          git diff --cached --check
+          git commit -m 'Apply audited User32 link patch to WPF boundary runner'
+          git push origin HEAD:lab/wpf-audio-boundary-v1-lowmedium-v2-20261201-a1
+          echo 'PATCH_COMMIT_GATE=PASS'
