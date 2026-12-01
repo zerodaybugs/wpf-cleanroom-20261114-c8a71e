@@ -1,0 +1,11 @@
+{
+  "cipher_bytes": 8160,
+  "cipher_sha256": "d0b1ea4320127098aa2f6bb147ea80001db9d91dc2dac77ae29c66a1e6d79efa",
+  "hkdf_info": "ZDB-DOTNET-COOKIECONTAINER-PAYLOAD-V1",
+  "mac_aad": "ZDB-DOTNET-COOKIECONTAINER-V1\\0",
+  "plain_bytes": 8146,
+  "plain_sha256": "49a58082459f0519edd236a66570d8bd74fe23d36d4ae9e78bf0d1011d2060c0",
+  "private_key_context": "ZDB-WPF-AUDIO-X25519-V1",
+  "schema": "dotnet-cookiecontainer-encrypted-payload/v1",
+  "scheme": "X25519+HKDF-SHA256+AES-256-CBC+HMAC-SHA256"
+}
