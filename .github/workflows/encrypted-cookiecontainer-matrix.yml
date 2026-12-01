@@ -80,13 +80,29 @@ jobs:
           if (Test-Path -LiteralPath $console) { Remove-Item -LiteralPath $console -Force }
           New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 
-          $runner = Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1\run.ps1'
-          & $runner `
-            -TargetFramework '${{ matrix.tfm }}' `
-            -ExpectedSdk '${{ matrix.sdk }}' `
-            -ExpectedRuntime '${{ matrix.runtime }}' `
-            -ExpectedAspNet '${{ matrix.aspnet }}' `
-            -EvidenceDirectory $evidence *>&1 | Tee-Object -FilePath $console
+          $payloadRoot = Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1'
+          $globalJson = @{
+            sdk = @{
+              version = '${{ matrix.sdk }}'
+              rollForward = 'disable'
+              allowPrerelease = $false
+            }
+          } | ConvertTo-Json -Depth 5
+          $globalJson | Set-Content -Encoding utf8 (Join-Path $payloadRoot 'global.json')
+
+          $runner = Join-Path $payloadRoot 'run.ps1'
+          Push-Location $payloadRoot
+          try {
+            & $runner `
+              -TargetFramework '${{ matrix.tfm }}' `
+              -ExpectedSdk '${{ matrix.sdk }}' `
+              -ExpectedRuntime '${{ matrix.runtime }}' `
+              -ExpectedAspNet '${{ matrix.aspnet }}' `
+              -EvidenceDirectory $evidence *>&1 | Tee-Object -FilePath $console
+          }
+          finally {
+            Pop-Location
+          }
 
           if ($LASTEXITCODE -ne 0) { throw "Private runner failed: $LASTEXITCODE" }
           if (-not (Select-String -LiteralPath $console -SimpleMatch 'FINAL_CLEANROOM_GATE=PASS')) {
@@ -96,14 +112,19 @@ jobs:
           $summaryPath = Join-Path $evidence 'summary.json'
           if (-not (Test-Path -LiteralPath $summaryPath)) { throw 'summary.json missing' }
           $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-          if ($summary.final_gate -ne 'PASS') { throw "Summary final gate failed: $($summary.final_gate)" }
-          if ($summary.vulnerable_result -ne 'VULNERABLE') { throw 'Vulnerable lane did not reproduce' }
-          if ($summary.fixed_result -ne 'FIXED') { throw 'Fixed control did not fail closed' }
-          if ($summary.negative_result -ne 'NEGATIVE_CONTROL_OK') { throw 'Negative control failed' }
-          if (-not $summary.cross_account_marker_readback) { throw 'Cross-account marker readback missing' }
+          if ($summary.finalGate -ne 'PASS') { throw "Summary final gate failed: $($summary.finalGate)" }
+          if ($summary.sdk -ne '${{ matrix.sdk }}') { throw "Summary SDK mismatch: $($summary.sdk)" }
+          if ($summary.runtimeMarker -ne 'RUNTIME=${{ matrix.runtime }}') { throw "Summary runtime mismatch: $($summary.runtimeMarker)" }
+          if ($summary.exploitStatus -ne 200) { throw 'Exploit lane did not reach HTTP 200' }
+          if ($summary.authenticatedPrincipal -ne 'attacker-account') { throw 'Unexpected authenticated principal' }
+          if ($summary.victimSubmissionAccount -ne 'attacker-account-1337') { throw 'Victim marker was not attributed to attacker account' }
+          if ($summary.attackerReadback -ne 'VICTIM_PRIVATE_MARKER_7F3C9A') { throw 'Separate attacker-session readback missing' }
+          if ($summary.normalDomainControl -ne 'PASS') { throw 'Normal-domain control failed' }
+          if ($summary.dottedHostNormalDomainControl -ne 'PASS') { throw 'Dotted-host normal-domain control failed' }
+          if ($summary.tlsNameMismatchControl -ne 'PASS') { throw 'TLS mismatch control failed' }
 
           Copy-Item -LiteralPath $console -Destination (Join-Path $evidence 'runner-console.txt') -Force
-          Copy-Item -LiteralPath (Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1') `
+          Copy-Item -LiteralPath $payloadRoot `
             -Destination (Join-Path $evidence 'private-payload-source') -Recurse -Force
           Copy-Item -LiteralPath (Join-Path $env:PRIVATE_WORK 'decrypt-receipt.txt') `
             -Destination $evidence -Force
