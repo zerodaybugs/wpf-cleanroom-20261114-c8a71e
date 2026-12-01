@@ -1,0 +1,48 @@
+name: Encrypted CookieContainer matrix
+on:
+  push:
+    branches: ['lab/cookiecontainer-final-v1-*']
+    paths: ['.github/workflows/encrypted-cookiecontainer-matrix.yml','cookie-v1.*','tools/cookie-*.ps1']
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: win2022-net10, os: windows-2022, sdk: 10.0.404, tfm: net10.0, runtime: 10.0.15, aspnet: 10.0.15 }
+          - { label: win2025-net10, os: windows-2025, sdk: 10.0.404, tfm: net10.0, runtime: 10.0.15, aspnet: 10.0.15 }
+          - { label: win2022-net11, os: windows-2022, sdk: 11.0.100, tfm: net11.0, runtime: 11.0.0, aspnet: 11.0.0 }
+          - { label: win2025-net11, os: windows-2025, sdk: 11.0.100, tfm: net11.0, runtime: 11.0.0, aspnet: 11.0.0 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '${{ matrix.sdk }}' }
+      - name: Decrypt payload
+        shell: pwsh
+        env: { PAYLOAD_KEY_B64: '${{ secrets.PAYLOAD_KEY_B64 }}' }
+        run: |
+          $w=Join-Path $env:RUNNER_TEMP 'cookie-private'
+          & .\tools\cookie-decrypt.ps1 -SecretB64 $env:PAYLOAD_KEY_B64 -Prefix cookie-v1 -OutDir $w
+          "PRIVATE_ROOT=$(Join-Path $w 'payload')"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PRIVATE_ZIP=$(Join-Path $w 'payload.zip')"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PRIVATE_WORK=$w"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Run and encrypt evidence
+        shell: pwsh
+        run: |
+          $e=Join-Path $env:RUNNER_TEMP 'cookie-evidence';$c=Join-Path $env:RUNNER_TEMP 'cookie-console.txt'
+          $r=Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1\run.ps1'
+          & $r -TargetFramework '${{ matrix.tfm }}' -ExpectedSdk '${{ matrix.sdk }}' -ExpectedRuntime '${{ matrix.runtime }}' -ExpectedAspNet '${{ matrix.aspnet }}' -EvidenceDirectory $e *>&1|Tee-Object $c
+          if($LASTEXITCODE-ne 0){throw 'runner failed'};if(!(Select-String $c 'FINAL_CLEANROOM_GATE=PASS' -SimpleMatch)){throw 'gate missing'}
+          Copy-Item $c (Join-Path $e 'runner-console.txt');Copy-Item -Recurse (Join-Path $env:PRIVATE_ROOT 'cookiecontainer-ci-v1') (Join-Path $e 'private-payload-source');Copy-Item (Join-Path $env:PRIVATE_WORK 'decrypt-receipt.txt') $e
+          $a=Join-Path $env:RUNNER_TEMP 'cookie-artifact';& .\tools\cookie-encrypt-evidence.ps1 -EvidenceDirectory $e -PayloadZip $env:PRIVATE_ZIP -ArtifactDirectory $a -Label '${{ matrix.label }}'
+          "ARTIFACT=$a"|Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with: { name: 'cookiecontainer-${{ matrix.label }}', path: '${{ env.ARTIFACT }}', if-no-files-found: error, retention-days: 30 }
+      - if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force $env:PRIVATE_WORK,$env:ARTIFACT,(Join-Path $env:RUNNER_TEMP 'cookie-evidence') -ErrorAction SilentlyContinue
