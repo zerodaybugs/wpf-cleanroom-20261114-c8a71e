@@ -1,0 +1,4 @@
+WPF low-to-medium boundary clean-room trigger
+UTC=2026-12-01T08:45:00Z
+PAYLOAD_REVISION=low-medium-native-v2
+PLAIN_SHA256=d5533a673f6d17a5066a9708eee3d677931acb2c3d29a30ab976de79a9509135
