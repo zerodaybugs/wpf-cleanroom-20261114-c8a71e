@@ -1,14 +1,22 @@
 {
-  "cipher_bytes": 37184,
-  "cipher_sha256": "aa2f255ade9ff4bd8225319ffc08a668f9ca58157a3d0812af3d05fdd362ef86",
+  "cipher_bytes": 19584,
+  "cipher_sha256": "58a2a12039263f7bb6e09c8cfe75d5843281798dd631a9736eb2914cad4849ec",
   "hkdf_info": "ZDB-WPF-AUDIO-BOUNDARY-PAYLOAD-V1",
+  "lanes": [
+    "raw-malicious",
+    "legacy-malicious",
+    "typed-malicious",
+    "legacy-benign",
+    "typed-benign"
+  ],
   "mac_aad": "ZDB-WPF-AUDIO-BOUNDARY-V1\\0",
-  "plain_bytes": 37170,
-  "plain_sha256": "2ed190867326cdded8769700d844aa0e1d78825f2fc0bca55899e73ae42e8032",
+  "plain_bytes": 19569,
+  "plain_sha256": "d5533a673f6d17a5066a9708eee3d677931acb2c3d29a30ab976de79a9509135",
   "private_key_context": "ZDB-WPF-AUDIO-X25519-V1",
-  "schema": "wpf-audio-boundary-encrypted-payload/v1",
+  "revision": "low-medium-native-v2",
+  "schema": "wpf-audio-boundary-encrypted-payload/v2",
   "scheme": "X25519+HKDF-SHA256+AES-256-CBC+HMAC-SHA256",
-  "source_manifest_sha256": "647265aa34537e1cac614f0c5c44aa0ee91ce3cba6a52e38aad9983adebdddac",
+  "source_manifest_sha256": "e741582d3c984964a8544e10d1a83cc864df21da9d02a1bdcd88077ac6d757d8",
   "targets": [
     "net10.0-windows/10.0.15",
     "net11.0-windows/11.0.0"
