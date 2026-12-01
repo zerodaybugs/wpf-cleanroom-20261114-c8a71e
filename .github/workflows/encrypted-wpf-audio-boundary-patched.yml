@@ -1,0 +1,93 @@
+name: Patched WPF Low-to-Medium boundary matrix
+
+on:
+  push:
+    branches:
+      - 'lab/wpf-audio-boundary-patched3-*'
+    paths:
+      - '.github/workflows/encrypted-wpf-audio-boundary-patched.yml'
+      - '.github/scripts/run-wpf-boundary-patched.ps1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ matrix.label }} repeat ${{ matrix.repeat }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            runtime: 10.0.15
+            presentation: 10.0.0.0
+            repeat: 1
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            runtime: 10.0.15
+            presentation: 10.0.0.0
+            repeat: 2
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            runtime: 11.0.0
+            presentation: 11.0.0.0
+            repeat: 1
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            runtime: 11.0.0
+            presentation: 11.0.0.0
+            repeat: 2
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+
+      - name: Run authenticated Windows boundary matrix
+        shell: pwsh
+        run: |
+          & .github/scripts/run-wpf-boundary-patched.ps1 `
+              -TargetFramework '${{ matrix.tfm }}' `
+              -SdkVersion '${{ matrix.sdk }}' `
+              -RuntimeVersion '${{ matrix.runtime }}' `
+              -PresentationVersion '${{ matrix.presentation }}' `
+              -Repeat ${{ matrix.repeat }}
+          if ($LASTEXITCODE -ne 0) { throw "Boundary clean-room script failed: $LASTEXITCODE" }
+          if ($env:BOUNDARY_FINAL_GATE -ne 'PASS') { throw "Boundary final gate missing: $env:BOUNDARY_FINAL_GATE" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wpf-audio-boundary-${{ matrix.label }}-repeat-${{ matrix.repeat }}
+          path: ${{ env.ENCRYPTED_ARTIFACT }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Verify uploaded gate
+        shell: pwsh
+        run: |
+          if ($env:BOUNDARY_FINAL_GATE -ne 'PASS') { throw 'Final gate was not PASS' }
+          Write-Host 'FINAL_WORKFLOW_GATE=PASS'
+
+      - name: Remove plaintext
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction SilentlyContinue |
+              Where-Object Name -like 'wpf-boundary-*' |
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host 'PLAINTEXT_CLEANUP=PASS'
