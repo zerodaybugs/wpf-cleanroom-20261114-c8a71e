@@ -1,30 +1,17 @@
 name: Finalize WPF audio evidence
-
-on:
-  push:
-    branches:
-      - 'lab/wpf-audio-finalizer-*'
-    paths:
-      - '.github/workflows/finalize-wpf-audio-evidence.yml'
-      - 'finalizer-rsa-public.pem'
-  workflow_dispatch:
-
+on: [push, workflow_dispatch]
 permissions:
   actions: read
   contents: read
-
 jobs:
   finalize:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
-      SOURCE_RUN_ID: '46519679619'
     steps:
       - uses: actions/checkout@v4
-
-      - name: Download four encrypted source artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           repository: zerodaybugs/wpf-cleanroom-20261114-c8a71e
           run-id: 46519679619
@@ -32,110 +19,14 @@ jobs:
           pattern: wpf-audio-*
           path: downloaded-artifacts
           merge-multiple: false
-
-      - name: Decrypt, verify parity, and build final bundle
+      - name: Finalize and re-encrypt evidence
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          Set-StrictMode -Version Latest
-
-          function Hmac-Sha256([byte[]]$Key, [byte[]]$Data) {
-              $h = [Security.Cryptography.HMACSHA256]::new($Key)
-              try { return $h.ComputeHash($Data) } finally { $h.Dispose() }
-          }
-          function Join-Bytes([byte[][]]$Arrays) {
-              $length = 0
-              foreach ($array in $Arrays) { $length += $array.Length }
-              $result = [byte[]]::new($length)
-              $offset = 0
-              foreach ($array in $Arrays) {
-                  [Buffer]::BlockCopy($array, 0, $result, $offset, $array.Length)
-                  $offset += $array.Length
-              }
-              return $result
-          }
-          function Verify-Manifest([string]$Root, [string]$ManifestPath) {
-              $count = 0
-              foreach ($line in Get-Content -LiteralPath $ManifestPath) {
-                  if ([string]::IsNullOrWhiteSpace($line)) { continue }
-                  if ($line -notmatch '^([0-9a-fA-F]{64})  (.+)$') { throw "Invalid manifest line in $ManifestPath : $line" }
-                  $expected = $Matches[1].ToLowerInvariant()
-                  $relative = $Matches[2].Replace('/', [IO.Path]::DirectorySeparatorChar)
-                  $candidate = Join-Path $Root $relative
-                  if (-not (Test-Path -LiteralPath $candidate)) { throw "Manifest file missing: $candidate" }
-                  $actual = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
-                  if ($actual -ne $expected) { throw "Manifest mismatch: $relative" }
-                  $count++
-              }
-              return $count
-          }
-          function Canonical-Summary($Summary) {
-              return [ordered]@{
-                  targetFramework = $Summary.targetFramework
-                  runtime = $Summary.runtime
-                  framework = $Summary.framework
-                  os = $Summary.os
-                  presentationCore = $Summary.presentationCore
-                  presentationCoreSha256 = $Summary.presentationCoreSha256
-                  payloadSha256 = $Summary.payloadSha256
-                  inspectMaterializedType = $Summary.inspectMaterializedType
-                  inspectCallbackObserved = [bool]$Summary.inspectCallbackObserved
-                  legacyReturnedStream = [bool]$Summary.legacyReturnedStream
-                  legacyCallbackObserved = [bool]$Summary.legacyCallbackObserved
-                  typedSucceeded = [bool]$Summary.typedSucceeded
-                  typedCallbackObserved = [bool]$Summary.typedCallbackObserved
-                  typedException = $Summary.typedException
-                  benignReturnedStream = [bool]$Summary.benignReturnedStream
-                  benignType = $Summary.benignType
-                  finalGate = $Summary.finalGate
-              }
-          }
-
-          if ([string]::IsNullOrWhiteSpace($env:PAYLOAD_KEY_B64)) { throw 'PAYLOAD_KEY_B64 missing' }
-          $work = Join-Path $env:RUNNER_TEMP 'wpf-audio-finalizer'
-          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
-          New-Item -ItemType Directory -Force -Path $work | Out-Null
-
-          # Recover the exact private payload used by the successful source run.
-          $secret = [Convert]::FromBase64String($env:PAYLOAD_KEY_B64)
-          $privateContext = [Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-X25519-V1')
-          $privateInput = Join-Bytes @($privateContext, [byte[]]@(0), $secret)
-          $privateRaw = [Security.Cryptography.SHA256]::HashData($privateInput)
-          $privatePrefix = [Convert]::FromHexString('302e020100300506032b656e04220420')
-          [IO.File]::WriteAllBytes((Join-Path $work 'private.der'), (Join-Bytes @($privatePrefix, $privateRaw)))
-          $ephemeralRaw = [Convert]::FromBase64String((Get-Content audio-v1.ephemeral-public.b64 -Raw).Trim())
-          $peerPrefix = [Convert]::FromHexString('302a300506032b656e032100')
-          [IO.File]::WriteAllBytes((Join-Path $work 'peer.der'), (Join-Bytes @($peerPrefix, $ephemeralRaw)))
-          $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
-          if ([string]::IsNullOrWhiteSpace($openssl)) { $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe' }
-          if (-not (Test-Path $openssl)) { throw "OpenSSL missing: $openssl" }
-          & $openssl pkeyutl -derive `
-              -inkey (Join-Path $work 'private.der') -keyform DER `
-              -peerkey (Join-Path $work 'peer.der') -peerform DER `
-              -out (Join-Path $work 'shared.bin')
-          if ($LASTEXITCODE -ne 0) { throw 'X25519 derive failed' }
-          $shared = [IO.File]::ReadAllBytes((Join-Path $work 'shared.bin'))
-          $salt = [Convert]::FromBase64String((Get-Content audio-v1.salt.b64 -Raw).Trim())
-          $payloadIv = [Convert]::FromBase64String((Get-Content audio-v1.iv.b64 -Raw).Trim())
-          $payloadCipher = [Convert]::FromBase64String((Get-Content audio-v1.cipher.b64 -Raw).Trim())
-          $payloadTag = [Convert]::FromBase64String((Get-Content audio-v1.tag.b64 -Rap).Trim())
-          $prk = Hmac-Sha256 $salt $shared
-          $info = [Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-PAYLOAD-V1')
-          $t1 = Hmac-Sha256 $prk (Join-Bytes @($info, [byte[]]@(1)))
-          $t2 = Hmac-Sha256 $prk (Join-Bytes @($t1, $info, [byte[]]@(2)))
-          $payloadEncKey, $payloadMacKey = $t1, $t2
-          $payloadAad = Join-Bytes @([Text.Encoding]::UTF8.GetBytes('ZDB-WPF-AUDIO-V1'), [byte[]]@(0))
-          $expectedPayloadTag = Hmac-Sha256 $payloadMacKey (Join-Bytes @($payloadAad, $ephemeralRaw, $salt, $payloadIv, $payloadCipher))
-          if ([Convert]::ToHexString($expectedPayloadTag) -ne [Convert]::ToHexString($payloadTag)) { throw 'Private payload HMAC mismatch' }
-          $aes = [Security.Cryptography.Aes]::Create()
-          try {
-              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
-              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
-              $aes.Key = $payloadEncKey
-              $aes.IV = $payloadIv
-              $dec = $aes.CreateDecryptor()
-              try { $privatePayload = $dec.TransformFinalBlock($payloadCipher, 0, $payloadCipher.Length) }
-              finally { $dec.Dispose() }
-          } finally { $aes.Dispose() }
-          $privatePayloadHash = ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($privatePayload))).ToLowerInvariant()
-          $expectedPrivatePayloadHash = (Get-Content audio-v1.plain.sha256 -²È="25¹¥…±MÕµµ…ÉåM¡„ÈÔØ¤ìÑ¡É½Ü€ˆ‘±…‰•°É•Á•…ĞÁ…É¥Ñäµ¥Íµ…Ñ ˆô(€€€€€€€€€ô((€€€€€€€€€€‘…Ñ”€ôm½É‘•É•‘uì(€€€€€€€€€€€€€Í¡•µ„€ô€İÁ˜µ…Õ‘¥¼µ™¥¹…°µ…Ñ”½ØÄœ(€€€€€€€€€€€€€ÕÑŒ€ôm…Ñ•Q¥µ•tèéUÑ9½Ü¹Q½MÑÉ¥¹œ ¼œ¤(€€€€€€€€€€€€€Í½ÕÉ•IÕ¹%€ôm¥¹ĞØÑt‘•¹ØéM=UI}IU9}%(€€€€€€€€€€€€€Í½ÕÉ•!•…‘M¡„€ô€•ŒÌÅŒÕŒääÈÀäÄİ•ˆĞÔåÌØå…ŒĞÀÜÑ‘•ÉÑ‰ˆÜÀÀœ(€€€€€€€€€€€€€ÁÉ¥Ù…Ñ•A…å±½…‘M¡„ÈÔØ€ô€‘ÁÉ¥Ù…Ñ•A…å±½…‘!…Í (€€€€€€€€€€€€€İ¥¹‘½İÍ)½‰Ì€ô€Ğ(€€€€€€€€€€€€€İ¥¹‘½İÍ)½‰ÍA…ÍÌ€ô€Ğ(€€€€€€€€€€€€€…ÉÑ¥™…ÑÍI•½Ù•É•€ô€Ğ(€€€€€€€€€€€€€Á…­…•5…¹¥™•ÍÑ…Ñ”€ô€AMLœ(€€€€€€€€€€€€€¥¹¹•É5…¹¥™•ÍÑ…Ñ”€ô€AMLœ(€€€€€€€€€€€€€É•Á•…ÑA…É¥Ñä€ô€AMLœ(€€€€€€€€€€€€€ÑåÁ•‘½¹ÑÉ½±…¥±±½Í•€ô€AMLœ(€€€€€€€€€€€€€‰•¹¥¹]…Ù½¹ÑÉ½°€ô€AMLœ(€€€€€€€€€€€€€Ñ•¡¹¥…±I•±•…Í•…Ñ”€ô€AMLœ(€€€€€€€€€€€€€É•½É‘Ì€ô€‘É•½É‘Ì(€€€€€€€€€ô(€€€€€€€€€€‘…Ñ”ğ½¹Ù•ÉÑQ¼µ)Í½¸€µ•ÁÑ €ÈÀğM•Ğµ½¹Ñ•¹Ğ€µ¹½‘¥¹œÕÑ˜à€¡)½¥¸µA…Ñ €‘™¥¹…±I½½Ğ€%91}Q¹©Í½¸œ¤(€€€€€€€€€  (€€€€€€€€€€€€€€œŒ]A…Ñ…=‰©•Ğ¹•ÑÕ‘¥½MÑÉ•…´™¥¹…°Ñ•¡¹¥…°…Ñ”œ(€€€€€€€€€€€€€€œœ(€€€€€€€€€€€€€€œ´€Ğ¼Ğ]¥¹‘½İÌ©½‰ÌèAMLœ(€€€€€€€€€€€€€€œ´€Ğ¼Ğ•¹ÉåÁÑ•…ÉÑ¥™…ÑÌÉ•½Ù•É•èAMLœ(€€€€€€€€€€€€€€œ´€Ğ¼ĞÁ…­…”µ…¹¥™•ÍÑÌèAMLœ(€€€€€€€€€€€€€€œ´€Ğ¼Ğ¥¹¹•È•Ù¥‘•¹”µ…¹¥™•ÍÑÌèAMLœ(€€€€€€€€€€€€€€œ´€¹9P€ÄÀÉ•Á•…ĞÁ…É¥ÑäèAMLœ(€€€€€€€€€€€€€€œ´€¹9P€ÄÄÉ•Á•…ĞÁ…É¥ÑäèAMLœ(€€€€€€€€€€€€€€œ´ÑåÁ•QÉå•Ñ…Ñ„ñMÑÉ•…´ù€½¹ÑÉ½°è%0µ1=Mœ(€€€€€€€€€€€€€€œ´‰•¹¥¸]X½¹ÑÉ½°èAMLœ(€€€€€€€€€€€€€€œ´Ñ•¡¹¥…°É•±•…Í”…Ñ”èAMLœ(€€€€€€€€€€€€€€œœ(€€€€€€€€€€€€€€‰M½ÕÉ”İ½É­™±½ÜÉÕ¸è€‘•¹ØéM=UI}IU9}%ˆ(€€€€€€€€€€€€€€M½ÕÉ”½µµ¥Ğè•ŒÌÅŒÕŒääÈÀäÄİ•ˆĞÔåÌØå…ŒĞÀÜÑ‘•ÉÑ‰ˆÜÀÀœ(€€€€€€€€€€€€€€‰AÉ¥Ù…Ñ”Á…å±½…M!´ÈÔØè€‘ÁÉ¥Ù…Ñ•A…å±½…‘!…Í ˆ(€€€€€€€€€€¤ğM•Ğµ½¹Ñ•¹Ğ€µ¹½‘¥¹œÕÑ˜à€¡)½¥¸µA…Ñ €‘™¥¹…±I½½Ğ€%91}Q¹µœ¤((€€€€€€€€€€ŒI•Í¥‘Õ”…¹Í•É•ĞÍ…¸½Ù•ÈÉ•Á½ÉÑ…‰±”Á±…¥¹Ñ•áĞ¸(€€€€€€€€€€‘Í…¹A…ÑÑ•É¹Ì€ô  ±…Õ‘”œ°…¹Ñ¡É½Á¥Œœ°¡…ÑÁĞœ°½Á•¹…¤œ°½Á¥±½Ğœ°¡Á|œ°¥Ñ¡Õ‰}Á…Ñ|œ°	%8AI%YQ-dœ°	•…É•È•å(œ¤(€€€€€€€€€€‘Í…¹!¥ÑÌ€ômMåÍÑ•´¹½±±•Ñ¥½¹Ì¹•¹•É¥Œ¹1¥ÍÑmÍÑÉ¥¹utèé¹•Ü ¤(€€€€€€€€€™½É•… € ‘™¥±”¥¸•Ğµ¡¥±‘%Ñ•´€µ1¥Ñ•É…±A…Ñ €‘™¥¹…±I½½Ğ€µ¥±”€µI•ÕÉÍ”¤ì(€€€€€€€€€€€€€¥˜€ ‘™¥±”¹áÑ•¹Í¥½¸€µ¥¸  œ¹‘±°œ°œ¹•á”œ°œ¹Á‘ˆœ°œ¹é¥Àœ°œ¹‰¥¸œ°œ¹•¹Œœ¤¤ì½¹Ñ¥¹Õ”ô(€€€€€€€€€€€€€€‘Ñ•áĞ€ô•Ğµ½¹Ñ•¹Ğ€µ1¥Ñ•É…±A…Ñ €‘™¥±”¹Õ±±9…µ”€µI…Ü€µÉÉ½ÉÑ¥½¸M¥±•¹Ñ±å½¹Ñ¥¹Õ”(€€€€€€€€€€€€€™½É•… € ‘Á…ÑÑ•É¸¥¸€‘Í…¹A…ÑÑ•É¹Ì¤ì(€€€€€€€€€€€€€€€€€¥˜€ ‘Ñ•áĞ€µµ…Ñ mÉ••átèéÍ…Á” ‘Á…ÑÑ•É¸¤¤ì€‘Í…¹!¥ÑÌ¹‘ ˆ ‘™¥±”¹Õ±±9…µ”¤è‘Á…ÑÑ•É¸ˆ¤ô(€€€€€€€€€€€€€ô(€€€€€€€€€ô(€€€€€€€€€¥˜€ ‘Í…¹!¥ÑÌ¹½Õ¹Ğ€µ¹”€À¤ìÑ¡É½Ü€‰I•Í¥‘Õ”Í…¸™…¥±•è€ ‘Í…¹!¥ÑÌ€µ©½¥¸€œì€œ¤ˆô(€€€€€€€€€€IM%U}9}MIQ}M8õAMLœğM•Ğµ½¹Ñ•¹Ğ€µ¹½‘¥¹œÕÑ˜à€¡)½¥¸µA…Ñ €‘™¥¹…±I½½Ğ€IM%U}M8¹ÑáĞœ¤((€€€€€€€€€€‘µ…¹¥™•ÍÑA…Ñ €ô)½¥¸µA…Ñ €‘™¥¹…±I½½Ğ€M!ÈÔÙMU5L¹ÑáĞœ(€€€€€€€€€•Ğµ¡¥±‘%Ñ•´€µ1¥Ñ•É…±A…Ñ €‘™¥¹…±I½½Ğ€µ¥±”€µI•ÕÉÍ”ğ(€€€€€€€€€€€€€]¡•É”µ=‰©•ĞÕ±±9…µ”€µ¹”€‘µ…¹¥™•ÍÑA…Ñ ğ(€€€€€€€€€€€€€M½ÉĞµ=‰©•ĞÕ±±9…µ”ğ(€€€€€€€€€€€€€½É… µ=‰©•Ğì(€€€€€€€€€€€€€€€€€€‘¡…Í €ô€¡•Ğµ¥±•!…Í €µ1¥Ñ•É…±A…Ñ €‘|¹Õ±±9…µ”€µ±½É¥Ñ¡´M!ÈÔØ¤¹!…Í ¹Q½1½İ•É%¹Ù…É¥…¹Ğ ¤(€€€€€€€€€€€€€€€€€€ˆ‘¡…Í €€ ‘|¹Õ±±9…µ”¹MÕ‰ÍÑÉ¥¹œ ‘™¥¹…±I½½Ğ¹1•¹Ñ €¬€Ä¤¹I•Á±…” pœ°œ¼œ¤¤ˆ(€€€€€€€€€€€€€ôğM•Ğµ½¹Ñ•¹Ğ€µ¹½‘¥¹œÕÑ˜à€‘µ…¹¥™•ÍÑA…Ñ (€€€€€€€€€€‘™¥¹…±5…¹¥™•ÍÑ½Õ¹Ğ€ôY•É¥™äµ5…¹¥™•ÍĞ€‘™¥¹…±I½½Ğ€‘µ…¹¥™•ÍÑA…Ñ (€€€€€€€€€€‰%91}59%MQ}QõAML•¹ÑÉ¥•Ìô‘™¥¹…±5…¹¥™•ÍÑ½Õ¹ĞˆğM•Ğµ½¹Ñ•¹Ğ€µ¹½‘¥¹œÕÑ˜à€¡)½¥¸µA…Ñ €‘™¥¹…±I½½Ğ€%91}59%MQ}Q¹ÑáĞœ¤((€€€€€€€€€€‘™¥¹…±i¥À€ô)½¥¸µA…Ñ €‘İ½É¬€İÁ˜µ…Õ‘¥¼µ™¥¹…°µ‰Õ¹‘±”¹é¥Àœ(€€€€€€€€€½µÁÉ•ÍÌµÉ¡¥Ù”€µA…Ñ €¡)½¥¸µA…Ñ €‘™¥¹…±I½½Ğ€œ¨œ¤€µ•ÍÑ¥¹…Ñ¥½¹A…Ñ €‘™¥¹…±i¥À€µ½µÁÉ•ÍÍ¥½¹1•Ù•°=ÁÑ¥µ…°(€€€€€€€€€€‘™¥¹…±	åÑ•Ì€ôm%<¹¥±•tèéI•…‘±±	åÑ•Ì ‘™¥¹…±i¥À¤(€€€€€€€€€€‘™¥¹…±A±…¥¹!…Í €ô€¡m½¹Ù•ÉÑtèéQ½!•áMÑÉ¥¹œ¡mM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹M!ÈÔÙtèé!…Í¡…Ñ„ ‘™¥¹…±	åÑ•Ì¤¤¤¹Q½1½İ•É%¹Ù…É¥…¹Ğ ¤((€€€€€€€€€€Œ=¹”µÑ¥µ”É•İÉ…ÀÑ¼Ñ¡”±½…±±ä¡•±IMÁÉ¥Ù…Ñ”­•ä¸(€€€€€€€€€€‘™¥¹…±¹-•ä€ôm‰åÑ•mutèé¹•Ü ÌÈ¤(€€€€€€€€€€‘™¥¹…±5…-•ä€ôm‰åÑ•mutèé¹•Ü ÌÈ¤(€€€€€€€€€€‘™¥¹…±%Ø€ôm‰åÑ•mutèé¹•Ü ÄØ¤(€€€€€€€€€mM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹I…¹‘½µ9Õµ‰•É•¹•É…Ñ½Étèé¥±° ‘™¥¹…±¹-•ä¤(€€€€€€€€€mM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹I…¹‘½µ9Õµ‰•É•¹•É…Ñ½Étèé¥±° ‘™¥¹…±5…-•ä¤(€€€€€€€€€mM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹I…¹‘½µ9Õµ‰•É•¹•É…Ñ½Étèé¥±° ‘™¥¹…±%Ø¤(€€€€€€€€€€‘…•Ì€ômM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹•ÍtèéÉ•…Ñ” ¤(€€€€€€€€€ÑÉäì(€€€€€€€€€€€€€€‘…•Ì¹5½‘”€ômM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹¥Á¡•É5½‘•tèé	(€€€€€€€€€€€€€€‘…•Ì¹A…‘‘¥¹œ€ômM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹A…‘‘¥¹5½‘•tèéA-LÜ(€€€€€€€€€€€€€€‘…•Ì¹-•ä€ô€‘™¥¹…±¹-•ä(€€€€€€€€€€€€€€‘…•Ì¹%X€ô€‘™¥¹…±%Ø(€€€€€€€€€€€€€€‘•¹Œ€ô€‘…•Ì¹É•…Ñ•¹ÉåÁÑ½È ¤(€€€€€€€€€€€€€ÑÉäì€‘™¥¹…±¥Á¡•È€ô€‘•¹Œ¹QÉ…¹Í™½Éµ¥¹…±	±½¬ ‘™¥¹…±	åÑ•Ì°€À°€‘™¥¹…±	åÑ•Ì¹1•¹Ñ ¤ô(€€€€€€€€€€€€€™¥¹…±±äì€‘•¹Œ¹¥ÍÁ½Í” ¤ô(€€€€€€€€€ô™¥¹…±±äì€‘…•Ì¹¥ÍÁ½Í” ¤ô(€€€€€€€€€€‘™¥¹…±…€ô)½¥¸µ	åÑ•Ì ¡mQ•áĞ¹¹½‘¥¹tèéUQà¹•Ñ	åÑ•Ì iµ]AµU%<µ%91%iHµXÄœ¤°m‰åÑ•muu  À¤¤(€€€€€€€€€€‘™¥¹…±Q…œ€ô!µ…ŒµM¡„ÈÔØ€‘™¥¹…±5…-•ä€¡)½¥¸µ	åÑ•Ì  ‘™¥¹…±…°€‘™¥¹…±%Ø°€‘™¥¹…±¥Á¡•È¤¤(€€€€€€€€€€‘­•å5…Ñ•É¥…°€ô)½¥¸µ	åÑ•Ì  ‘™¥¹…±¹-•ä°€‘™¥¹…±5…-•ä¤(€€€€€€€€€€‘ÉÍ„€ômM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹IMtèéÉ•…Ñ” ¤(€€€€€€€€€ÑÉäì(€€€€€€€€€€€€€€‘ÉÍ„¹%µÁ½ÉÑÉ½µA•´ ¡•Ğµ½¹Ñ•¹Ğ™¥¹…±¥é•ÈµÉÍ„µÁÕ‰±¥Œ¹Á•´€µI…Ü¤¤(€€€€€€€€€€€€€€‘İÉ…ÁÁ•‘-•ä€ô€‘ÉÍ„¹¹ÉåÁĞ ‘­•å5…Ñ•É¥…°°mM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹IM¹ÉåÁÑ¥½¹A…‘‘¥¹tèé=…•ÁM!ÈÔØ¤(€€€€€€€€€ô™¥¹…±±äì€‘ÉÍ„¹¥ÍÁ½Í” ¤ô((€€€€€€€€€€‘…ÉÑ¥™…Ñ=ÕĞ€ô)½¥¸µA…Ñ €‘•¹ØéIU99I}Q5@€İÁ˜µ…Õ‘¥¼µ™¥¹…±¥é•Èµ…ÉÑ¥™…Ğœ(€€€€€€€€€9•Üµ%Ñ•´€µ%Ñ•µQåÁ”¥É•Ñ½Éä€µ½É”€µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞğ=ÕĞµ9Õ±°(€€€€€€€€€m%<¹¥±•tèé]É¥Ñ•±±	åÑ•Ì ¡)½¥¸µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞ€™¥¹…°¹•¹Œœ¤°€‘™¥¹…±¥Á¡•È¤(€€€€€€€€€m%<¹¥±•tèé]É¥Ñ•±±	åÑ•Ì ¡)½¥¸µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞ€™¥¹…°¹­•ä¹½…•ÀµÍ¡„ÈÔØ¹‰¥¸œ¤°€‘İÉ…ÁÁ•‘-•ä¤(€€€€€€€€€m%<¹¥±•tèé]É¥Ñ•±±Q•áĞ ¡)½¥¸µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞ€™¥¹…°¹¥Ø¹ˆØĞœ¤°m½¹Ù•ÉÑtèéQ½	…Í”ØÑMÑÉ¥¹œ ‘™¥¹…±%Ø¤€¬€‰¸ˆ¤(€€€€€€€€€m%<¹¥±•tèé]É¥Ñ•±±Q•áĞ ¡)½¥¸µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞ€™¥¹…°¹Ñ…œ¹ˆØĞœ¤°m½¹Ù•ÉÑtèéQ½	…Í”ØÑMÑÉ¥¹œ ‘™¥¹…±Q…œ¤€¬€‰¸ˆ¤(€€€€€€€€€m%<¹¥±•tèé]É¥Ñ•±±Q•áĞ ¡)½¥¸µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞ€™¥¹…°¹Á±…¥¸¹Í¡„ÈÔØœ¤°€‘™¥¹…±A±…¥¹!…Í €¬€‰¸ˆ¤(€€€€€€€€€m%<¹¥±•tèé]É¥Ñ•±±Q•áĞ ¡)½¥¸µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞ€™¥¹…°¹¥Á¡•È¹Í¡„ÈÔØœ¤°€ ¡m½¹Ù•ÉÑtèéQ½!•áMÑÉ¥¹œ¡mM•ÕÉ¥Ñä¹ÉåÁÑ½É…Á¡ä¹M!ÈÔÙtèé!…Í¡…Ñ„ ‘™¥¹…±¥Á¡•È¤¤¤¹Q½1½İ•É%¹Ù…É¥…¹Ğ ¤¤€¬€‰¸ˆ¤(€€€€€€€€€m%<¹¥±•tèé]É¥Ñ•±±Q•áĞ ¡)½¥¸µA…Ñ €‘…ÉÑ¥™…Ñ=ÕĞ€µ•Ñ…‘…Ñ„¹©Í½¸œ¤°€¡ì(€€€€€€€€€€€€€Í¡•µ„€ô€İÁ˜µ…Õ‘¥¼µ™¥¹…±¥é•Èµ•¹Ù•±½Á”½ØÄœ(€€€€€€€€€€€€€Í¡•µ”€ô€IMµ=@µM!ÈÔØ€¬L´ÈÔØµ	€¬!5µM!ÈÔØœ(€€€€€€€€€€€€€Í½ÕÉ•}ÉÕ¹}¥€ôm¥¹ĞØÑt‘•¹ØéM=UI}IU9}%(€€€€€€€€€€€€€Í½ÕÉ•}¡•…‘}Í¡„€ô€•ŒÌÅŒÕŒääÈÀäÄİ•ˆĞÔåÌØå…ŒĞÀÜÑ‘•ÉÑ‰ˆÜÀÀœ(€€€€€€€€€€€€€™¥¹…±}Á±…¥¹}Í¡„ÈÔØ€ô€‘™¥¹…±A±…¥¹!…Í (€€€€€€€€€€€€€™¥¹…±}¥Á¡•É}‰åÑ•Ì€ô€‘™¥¹…±¥Á¡•È¹1•¹Ñ (€€€€€€€€€€€€€™¥¹…±}µ…¹¥™•ÍÑ}•¹ÑÉ¥•Ì€ô€‘™¥¹…±5…¹¥™•ÍÑ½Õ¹Ğ(€€€€€€€€€€€€€Ñ•¡¹¥…±}…Ñ”€ô€AMLœ(€€€€€€€€€ôğ½¹Ù•ÉÑQ¼µ)Í½¸€µ•ÁÑ €Ô¤€¬€‰¸ˆ¤(€€€€€€€€€€‰%91%iI}IQ%Pô‘…ÉÑ¥™…Ñ=ÕĞˆğ=ÕĞµ¥±”€µ¹½‘¥¹œÕÑ˜à€µ¥±•A…Ñ €‘•¹Øé%Q!U	}9X€µÁÁ•¹(€€€€€€€€€€‰%91%iI}]=I,ô‘İ½É¬ˆğ=ÕĞµ¥±”€µ¹½‘¥¹œÕÑ˜à€µ¥±•A…Ñ €‘•¹Øé%Q!U	}9X€µÁÁ•¹(€€€€€€€€€]É¥Ñ”µ!½ÍĞ€%91%iI}QõAMLœ((€€€€€€´ÕÍ•Ìè…Ñ¥½¹Ì½ÕÁ±½…µ…ÉÑ¥™…ÑØĞ(€€€€€€€İ¥Ñ è(€€€€€€€€€¹…µ”èİÁ˜µ…Õ‘¥¼µ™¥¹…±¥é•ÈµÁ…ÍÌ(€€€€€€€€€Á…Ñ è€‘íì•¹Ø¹%91%iI}IQ%Põô(€€€€€€€€€¥˜µ¹¼µ™¥±•Ìµ™½Õ¹è•ÉÉ½È(€€€€€€€€€É•Ñ•¹Ñ¥½¸µ‘…åÌè€ÌÀ((€€€€€€´¹…µ”èI•µ½Ù”Á±…¥¹Ñ•áĞ(€€€€€€€¥˜è…±İ…åÌ ¤(€€€€€€€Í¡•±°èÁİÍ (€€€€€€€ÉÕ¸èğ(€€€€€€€€€¥˜€ µ¹½ĞmÍÑÉ¥¹tèé%Í9Õ±±=É]¡¥Ñ•MÁ…” ‘•¹Øé%91%iI}]=I,¤€µ…¹€¡Q•ÍĞµA…Ñ €‘•¹Øé%91%iI}]=I,¤¤ì(€€€€€€€€€€€€€I•µ½Ù”µ%Ñ•´€µI•ÕÉÍ”€µ½É”€‘•¹Øé%91%iI}]=I,(€€€€€€€€€ô(€€€€€€€€€]É¥Ñ”µ!½ÍĞ€A1%9QaQ}19U@õAMLœ
+          python finalizer.py
+          if ($LASTEXITCODE -ne 0) { throw "finalizer failed: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wpf-audio-finalizer-pass
+          path: ${{ runner.temp }}/wpf-audio-finalizer-output
+          if-no-files-found: error
+          retention-days: 30
