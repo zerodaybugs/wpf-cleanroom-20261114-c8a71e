@@ -100,8 +100,16 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:PRIVATE_ROOT 'wpf_sandbox_probe_payload'
           if (-not (Test-Path (Join-Path $root 'run.ps1'))) { throw 'decrypted payload root missing' }
+          @{
+            sdk = @{
+              version = '${{ matrix.sdk }}'
+              rollForward = 'disable'
+              allowPrerelease = $false
+            }
+          } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $root 'global.json') -Encoding utf8NoBOM
           Push-Location $root
           try {
+            if ((dotnet --version).Trim() -ne '${{ matrix.sdk }}') { throw "global.json did not select exact SDK" }
             pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Sdk '${{ matrix.sdk }}' -Tfm '${{ matrix.tfm }}' -Runtime '${{ matrix.runtime }}'
           } finally { Pop-Location }
 
