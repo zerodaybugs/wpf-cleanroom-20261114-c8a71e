@@ -1,0 +1,47 @@
+name: Ephemeral private payload key bootstrap
+
+on:
+  push:
+    branches:
+      - research/ephemeral-sandboxexternalcontent-253507-20261209
+    paths:
+      - .github/workflows/ephemeral-private-payload-key-bootstrap-20261209.yml
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate transient payload transport key
+        shell: bash
+        env:
+          PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "${PAYLOAD_KEY_B64:-}" || { echo 'PAYLOAD_KEY_B64 missing' >&2; exit 1; }
+          mkdir -p transport
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out transport/private.pem
+          openssl pkey -in transport/private.pem -pubout -out transport/public.pem
+          printf '%s' "$PAYLOAD_KEY_B64" | base64 -d > transport/repo-secret-key.bin
+          test "$(wc -c < transport/repo-secret-key.bin)" -eq 32
+          openssl rand 16 > transport/private.iv.bin
+          KEY_HEX=$(xxd -p -c 256 transport/repo-secret-key.bin)
+          IV_HEX=$(xxd -p -c 256 transport/private.iv.bin)
+          openssl enc -aes-256-cbc -K "$KEY_HEX" -iv "$IV_HEX" -in transport/private.pem -out transport/private.pem.enc -nosalt
+          base64 -w0 transport/private.iv.bin > transport/private.iv.b64
+          printf '\n' >> transport/private.iv.b64
+          sha256sum transport/public.pem transport/private.pem.enc > transport/SHA256SUMS.txt
+          rm -f transport/private.pem transport/private.iv.bin transport/repo-secret-key.bin
+
+      - name: Upload public key and encrypted private key
+        uses: actions/upload-artifact@v4
+        with:
+          name: ephemeral-private-payload-transport-key
+          path: transport
+          if-no-files-found: error
+          retention-days: 1
