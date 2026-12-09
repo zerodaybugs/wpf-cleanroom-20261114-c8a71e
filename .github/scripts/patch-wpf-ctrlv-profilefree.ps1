@@ -1,0 +1,107 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory=$true)][string]$ProgramPath
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgramPath = [IO.Path]::GetFullPath($ProgramPath)
+$source = (Get-Content -LiteralPath $ProgramPath -Raw).Replace("`r`n","`n")
+
+$oldLogon = @(
+  '        STARTUPINFO startup = new()'
+  '        {'
+  '            cb = Marshal.SizeOf<STARTUPINFO>(),'
+  '            lpDesktop = "winsta0\\default"'
+  '        };'
+  '        if (!CreateProcessWithLogonW('
+  '            user,'
+  '            domain,'
+  '            password,'
+  '            LogonWithProfile,'
+  '            exe,'
+  '            new StringBuilder(commandLine),'
+  '            CreateUnicodeEnvironment,'
+  '            IntPtr.Zero,'
+  '            Path.GetDirectoryName(exe),'
+  '            ref startup,'
+  '            out PROCESS_INFORMATION processInfo))'
+  '        {'
+  '            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessWithLogonW");'
+  '        }'
+) -join "`n"
+
+$newLogon = @(
+  '        STARTUPINFO startup = new()'
+  '        {'
+  '            cb = Marshal.SizeOf<STARTUPINFO>(),'
+  '            lpDesktop = "winsta0\\default"'
+  '        };'
+  '        PROCESS_INFORMATION processInfo;'
+  '        string workingDirectory = Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory;'
+  '        IntPtr sanitizedEnvironment = BuildSanitizedEnvironment(workingDirectory);'
+  '        try'
+  '        {'
+  '            if (!CreateProcessWithLogonW('
+  '                user,'
+  '                domain,'
+  '                password,'
+  '                0,'
+  '                exe,'
+  '                new StringBuilder(commandLine),'
+  '                CreateUnicodeEnvironment,'
+  '                sanitizedEnvironment,'
+  '                workingDirectory,'
+  '                ref startup,'
+  '                out processInfo))'
+  '            {'
+  '                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessWithLogonW");'
+  '            }'
+  '        }'
+  '        finally'
+  '        {'
+  '            Marshal.FreeHGlobal(sanitizedEnvironment);'
+  '        }'
+) -join "`n"
+
+if (-not $source.Contains($oldLogon)) {
+  throw 'profile-free CreateProcessWithLogonW patch anchor missing'
+}
+$source = $source.Replace($oldLogon,$newLogon)
+
+$helperAnchor = '    private static void SetIntegrityLevel(IntPtr token, string sidText)'
+$helperReplacement = @(
+  '    private static IntPtr BuildSanitizedEnvironment(string workingDirectory)'
+  '    {'
+  '        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);'
+  '        string system32 = Path.Combine(windows, "System32");'
+  '        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);'
+  '        string dotnet = Path.Combine(programFiles, "dotnet");'
+  '        string[] entries ='
+  '        {'
+  '            "APPDATA=" + workingDirectory,'
+  '            "COMSPEC=" + Path.Combine(system32, "cmd.exe"),'
+  '            "DOTNET_CLI_HOME=" + workingDirectory,'
+  '            "DOTNET_NOLOGO=1",'
+  '            "DOTNET_ROOT=" + dotnet,'
+  '            "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1",'
+  '            "HOME=" + workingDirectory,'
+  '            "LOCALAPPDATA=" + workingDirectory,'
+  '            "PATH=" + string.Join(";", system32, windows, dotnet),'
+  '            "SYSTEMROOT=" + windows,'
+  '            "TEMP=" + workingDirectory,'
+  '            "TMP=" + workingDirectory,'
+  '            "USERPROFILE=" + workingDirectory,'
+  '            "WINDIR=" + windows'
+  '        };'
+  '        string block = string.Join((char)0, entries.OrderBy(value => value, StringComparer.OrdinalIgnoreCase)) + "\0\0";'
+  '        return Marshal.StringToHGlobalUni(block);'
+  '    }'
+  ''
+  $helperAnchor
+) -join "`n"
+
+if (-not $source.Contains($helperAnchor)) {
+  throw 'sanitized environment helper anchor missing'
+}
+$source = $source.Replace($helperAnchor,$helperReplacement)
+Set-Content -LiteralPath $ProgramPath -Value $source -Encoding utf8NoBOM
