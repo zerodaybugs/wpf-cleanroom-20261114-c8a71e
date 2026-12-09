@@ -100,6 +100,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:PRIVATE_ROOT 'wpf_sandbox_probe_payload'
           if (-not (Test-Path (Join-Path $root 'run.ps1'))) { throw 'decrypted payload root missing' }
+          $programPath = Join-Path $root 'Program.cs'
+          $program = Get-Content $programPath -Raw
+          if ($program -notmatch '(?m)^using System\.IO;') {
+            Set-Content $programPath ("using System.IO;`r`n" + $program) -Encoding utf8NoBOM
+          }
           @{
             sdk = @{
               version = '${{ matrix.sdk }}'
