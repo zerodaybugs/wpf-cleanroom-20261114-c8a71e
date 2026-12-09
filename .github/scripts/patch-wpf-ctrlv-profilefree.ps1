@@ -86,7 +86,7 @@ $helperReplacement = @(
   '            "DOTNET_ROOT=" + dotnet,'
   '            "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1",'
   '            "HOME=" + workingDirectory,'
-  '            "HOMEDRIVE=" + Path.GetPathRoot(workingDirectory),' 
+  '            "HOMEDRIVE=" + Path.GetPathRoot(workingDirectory),'
   '            "HOMEPATH=" + workingDirectory,'
   '            "LOCALAPPDATA=" + workingDirectory,'
   '            "PATH=" + string.Join(";", system32, windows, dotnet),'
@@ -110,3 +110,6 @@ if (-not $source.Contains($helperAnchor)) {
 }
 $source = $source.Replace($helperAnchor,$helperReplacement)
 Set-Content -LiteralPath $ProgramPath -Value $source -Encoding utf8NoBOM
+
+$runPath = Join-Path (Split-Path -Parent $ProgramPath) 'run.ps1'
+& (Join-Path $PSScriptRoot 'patch-wpf-ctrlv-dotnethost.ps1') -RunPath $runPath
