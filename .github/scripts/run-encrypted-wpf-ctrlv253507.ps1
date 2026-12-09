@@ -59,6 +59,7 @@ function Patch-PrivateSources([string]$Root) {
   Set-Content -LiteralPath $runPath -Value $runText -Encoding utf8NoBOM
 
   & (Join-Path $repoRoot '.github\scripts\patch-wpf-ctrlv-server.ps1') -RunPath $runPath
+  & (Join-Path $repoRoot '.github\scripts\patch-wpf-ctrlv-profilefree.ps1') -ProgramPath (Join-Path $Root 'Program.cs')
 }
 
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
