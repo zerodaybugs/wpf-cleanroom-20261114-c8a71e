@@ -8,8 +8,8 @@ $RunPath = [IO.Path]::GetFullPath($RunPath)
 $runText = (Get-Content -LiteralPath $RunPath -Raw).Replace("`r`n","`n")
 
 $oldServer = @(
-  "  `$harness=Join-Path `$shared 'Harness\\Harness.exe'"
-  "  `$sink=Join-Path `$shared 'NtlmProtectedSink\\NtlmProtectedSink.exe'"
+  "  `$harness=Join-Path `$shared 'Harness\Harness.exe'"
+  "  `$sink=Join-Path `$shared 'NtlmProtectedSink\NtlmProtectedSink.exe'"
   "  `$ready=Join-Path `$shared 'server-ready.json'"
   "  `$serverLog=Join-Path `$shared 'server-requests.jsonl'"
   "  & `$harness user-launch --user `$attacker --domain `$env:COMPUTERNAME --password `$password --receipt `$serverLaunch --wait false --exe `$sink -- --prefix `$prefix --protected `$protectedFile --protected-sha256 `$secretHash --cursor `$cursor --ready `$ready --log `$serverLog --exfil-dir `$exfil"
@@ -19,8 +19,8 @@ $oldServer = @(
 ) -join "`n"
 
 $newServer = @(
-  "  `$harness=Join-Path `$shared 'Harness\\Harness.exe'"
-  "  `$sink=Join-Path `$shared 'NtlmProtectedSink\\NtlmProtectedSink.exe'"
+  "  `$harness=Join-Path `$shared 'Harness\Harness.exe'"
+  "  `$sink=Join-Path `$shared 'NtlmProtectedSink\NtlmProtectedSink.exe'"
   "  `$ready=Join-Path `$shared 'server-ready.json'"
   "  `$serverLog=Join-Path `$shared 'server-requests.jsonl'"
   "  `$serverStdout=Join-Path `$shared 'server.stdout.txt'"
