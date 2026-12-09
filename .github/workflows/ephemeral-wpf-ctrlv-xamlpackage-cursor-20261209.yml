@@ -85,8 +85,16 @@ jobs:
           } finally { $rsa.Dispose() }
           if ($payloadKey.Length -ne 32) { throw "payload key length $($payloadKey.Length)" }
 
-          $partFiles = @(Get-ChildItem (Join-Path $encRoot 'payload.enc.part*.txt') | Sort-Object Name)
-          if ($partFiles.Count -ne 6) { throw "expected six ciphertext parts, got $($partFiles.Count)" }
+          $partNames = @(
+            'payload.enc.part01.txt',
+            'payload.enc.part02.txt',
+            'payload.enc.part03.txt',
+            'payload.enc.part04.txt',
+            'payload.enc.part05.txt',
+            'payload.enc.tail01.txt',
+            'payload.enc.tail02.txt')
+          $partFiles = @($partNames | ForEach-Object { Get-Item (Join-Path $encRoot $_) })
+          if ($partFiles.Count -ne 7) { throw "expected seven verified ciphertext fragments, got $($partFiles.Count)" }
           $payloadB64 = (($partFiles | ForEach-Object { (Get-Content $_.FullName -Raw).Trim() }) -join '')
           $payloadCipher = [Convert]::FromBase64String($payloadB64)
           $cipherHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payloadCipher)).ToLowerInvariant()
