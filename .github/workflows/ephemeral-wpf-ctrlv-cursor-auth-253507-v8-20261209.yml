@@ -1,0 +1,78 @@
+name: WPF typed XamlPackage Cursor protected-byte matrix v8
+
+on:
+  push:
+    branches:
+      - research/ephemeral-sandboxexternalcontent-253507-20261209
+    paths:
+      - .github/scripts/run-encrypted-wpf-ctrlv253507.ps1
+      - .github/scripts/patch-wpf-ctrlv-server.ps1
+      - .github/scripts/patch-wpf-ctrlv-profilefree.ps1
+      - .github/scripts/patch-wpf-ctrlv-dotnethost.ps1
+      - .github/scripts/grant-wpf-clipboard-desktop.ps1
+      - encrypted/ctrlv253507/**
+      - encrypted/sandbox253507/**
+      - .github/workflows/ephemeral-wpf-ctrlv-cursor-auth-253507-v8-20261209.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wpf-ctrlv-cursor-auth-253507-v8-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: ${{ matrix.label }} exact release
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            runtime: 10.0.15
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            runtime: 11.0.0
+
+    steps:
+      - name: Checkout isolated branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Install exact .NET SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+
+      - name: Execute encrypted cross-user matrix
+        shell: pwsh
+        env:
+          PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'ctrlv253507-v8-evidence-${{ matrix.label }}'
+          & .\.github\scripts\run-encrypted-wpf-ctrlv253507.ps1 `
+            -Sdk '${{ matrix.sdk }}' `
+            -Tfm '${{ matrix.tfm }}' `
+            -Runtime '${{ matrix.runtime }}' `
+            -StageDirectory $stage
+          $code = $LASTEXITCODE
+          "EVIDENCE_STAGE=$stage" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          exit $code
+
+      - name: Upload immutable evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctrlv253507-v8-${{ matrix.label }}-${{ github.run_id }}
+          path: ${{ env.EVIDENCE_STAGE }}
+          if-no-files-found: error
+          retention-days: 14
