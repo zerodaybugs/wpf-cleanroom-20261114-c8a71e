@@ -1,0 +1,143 @@
+name: Encrypted WPF SandboxExternalContent VULN-253507 falsifier
+
+on:
+  push:
+    branches:
+      - research/ephemeral-sandboxexternalcontent-253507-20261209
+    paths:
+      - encrypted/sandbox253507/**
+      - .github/workflows/ephemeral-wpf-sandboxexternalcontent-253507-run-20261209.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ matrix.label }} exact release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            runtime: 10.0.15
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            runtime: 11.0.0
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Decrypt private probe payload
+        shell: pwsh
+        env:
+          PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:PAYLOAD_KEY_B64)) { throw 'PAYLOAD_KEY_B64 missing' }
+          $encRoot = Join-Path $PWD 'encrypted/sandbox253507'
+          $work = Join-Path $env:RUNNER_TEMP 'sandbox253507-private'
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $work | Out-Null
+
+          function Decrypt-Aes([byte[]]$cipher, [byte[]]$key, [byte[]]$iv) {
+            $aes = [Security.Cryptography.Aes]::Create()
+            try {
+              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+              $aes.Key = $key
+              $aes.IV = $iv
+              $dec = $aes.CreateDecryptor()
+              try { return $dec.TransformFinalBlock($cipher, 0, $cipher.Length) }
+              finally { $dec.Dispose() }
+            } finally { $aes.Dispose() }
+          }
+
+          $repoKey = [Convert]::FromBase64String($env:PAYLOAD_KEY_B64)
+          if ($repoKey.Length -ne 32) { throw "repo secret key length $($repoKey.Length)" }
+          $privateCipher = [Convert]::FromBase64String((Get-Content (Join-Path $encRoot 'transport-private.pem.enc.b64') -Raw).Trim())
+          $privateIv = [Convert]::FromBase64String((Get-Content (Join-Path $encRoot 'transport-private.iv.b64') -Raw).Trim())
+          $privatePemBytes = Decrypt-Aes $privateCipher $repoKey $privateIv
+          $privatePem = [Text.Encoding]::UTF8.GetString($privatePemBytes)
+
+          $rsa = [Security.Cryptography.RSA]::Create()
+          try {
+            $rsa.ImportFromPem($privatePem)
+            $wrappedKey = [Convert]::FromBase64String((Get-Content (Join-Path $encRoot 'payload.key.enc.b64') -Raw).Trim())
+            $payloadKey = $rsa.Decrypt($wrappedKey, [Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
+          } finally { $rsa.Dispose() }
+          if ($payloadKey.Length -ne 32) { throw "payload key length $($payloadKey.Length)" }
+
+          $payloadB64 = ((Get-ChildItem (Join-Path $encRoot 'payload.enc.part*.txt') | Sort-Object Name | ForEach-Object { (Get-Content $_.FullName -Raw).Trim() }) -join '')
+          $payloadCipher = [Convert]::FromBase64String($payloadB64)
+          $payloadIv = [Convert]::FromBase64String((Get-Content (Join-Path $encRoot 'payload.iv.b64') -Raw).Trim())
+          $payloadZip = Decrypt-Aes $payloadCipher $payloadKey $payloadIv
+          $zipHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payloadZip)).ToLowerInvariant()
+          if ($zipHash -ne '03a48068800407b035f36e6a879bb23ff895671e0a6d80ade563a94414b8717f') { throw "payload ZIP hash mismatch: $zipHash" }
+          $zipPath = Join-Path $work 'payload.zip'
+          [IO.File]::WriteAllBytes($zipPath, $payloadZip)
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $work -Force
+          Remove-Item $zipPath -Force
+          Remove-Variable privatePem, privatePemBytes, repoKey, payloadKey, payloadZip -ErrorAction SilentlyContinue
+          "PRIVATE_ROOT=$work" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Execute exact-release matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:PRIVATE_ROOT 'wpf_sandbox_probe_payload'
+          if (-not (Test-Path (Join-Path $root 'run.ps1'))) { throw 'decrypted payload root missing' }
+          Push-Location $root
+          try {
+            pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Sdk '${{ matrix.sdk }}' -Tfm '${{ matrix.tfm }}' -Runtime '${{ matrix.runtime }}'
+          } finally { Pop-Location }
+
+      - name: Stage evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $root = Join-Path $env:PRIVATE_ROOT 'wpf_sandbox_probe_payload'
+          $stage = Join-Path $env:RUNNER_TEMP 'sandbox253507-evidence-${{ matrix.label }}'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          if (Test-Path (Join-Path $root 'evidence')) { Copy-Item (Join-Path $root 'evidence\*') $stage -Recurse -Force }
+          @(
+            'SDK=${{ matrix.sdk }}'
+            'TFM=${{ matrix.tfm }}'
+            'RUNTIME=${{ matrix.runtime }}'
+            "RUN_ID=$env:GITHUB_RUN_ID"
+            "RUN_ATTEMPT=$env:GITHUB_RUN_ATTEMPT"
+            "HEAD_SHA=$env:GITHUB_SHA"
+            "UTC=$([DateTime]::UtcNow.ToString('o'))"
+          ) | Set-Content (Join-Path $stage 'RUN_RECEIPT.txt')
+          Get-ChildItem $stage -Recurse -File | Where-Object Name -ne 'SHA256SUMS.txt' | Get-FileHash -Algorithm SHA256 | Sort-Object Path | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $($_.Path.Substring($stage.Length + 1).Replace('\','/'))" } | Set-Content (Join-Path $stage 'SHA256SUMS.txt')
+          "EVIDENCE_STAGE=$stage" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Remove decrypted source
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force $env:PRIVATE_ROOT -ErrorAction SilentlyContinue
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox253507-${{ matrix.label }}-${{ github.run_id }}
+          path: ${{ env.EVIDENCE_STAGE }}
+          if-no-files-found: error
+          retention-days: 7
