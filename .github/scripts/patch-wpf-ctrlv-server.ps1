@@ -12,6 +12,61 @@ $desktopHelperSource = Join-Path $PSScriptRoot 'grant-wpf-clipboard-desktop.ps1'
 $desktopHelperTarget = Join-Path $payloadRoot 'grant-wpf-clipboard-desktop.ps1'
 Copy-Item -LiteralPath $desktopHelperSource -Destination $desktopHelperTarget -Force
 
+$programPath = Join-Path $payloadRoot 'Program.cs'
+$programSource = (Get-Content -LiteralPath $programPath -Raw).Replace("`r`n","`n")
+$userWaitAnchor = @(
+  '        bool wait = bool.Parse(Require(args, "--wait"));'
+  '        string exe = Path.GetFullPath(Require(args, "--exe"));'
+) -join "`n"
+$userWaitReplacement = @(
+  '        bool wait = bool.Parse(Require(args, "--wait"));'
+  '        int timeoutSeconds = int.Parse(Option(args, "--timeout-seconds") ?? "30", System.Globalization.CultureInfo.InvariantCulture);'
+  '        if (timeoutSeconds < 1 || timeoutSeconds > 300) throw new ArgumentOutOfRangeException(nameof(timeoutSeconds));'
+  '        string exe = Path.GetFullPath(Require(args, "--exe"));'
+) -join "`n"
+if (-not $programSource.Contains($userWaitAnchor)) { throw 'user-launch timeout parse anchor missing' }
+$programSource = $programSource.Replace($userWaitAnchor,$userWaitReplacement)
+
+$userWaitBlock = @(
+  '            if (!wait) return 0;'
+  '            uint result = WaitForSingleObject(processInfo.hProcess, Infinite);'
+  '            if (result != 0) throw new Win32Exception("WaitForSingleObject returned " + result);'
+  '            if (!GetExitCodeProcess(processInfo.hProcess, out uint exitCode))'
+  '                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetExitCodeProcess");'
+  '            return unchecked((int)exitCode);'
+) -join "`n"
+$userWaitReplacementBlock = @(
+  '            if (!wait) return 0;'
+  '            uint result = WaitForSingleObject(processInfo.hProcess, checked((uint)timeoutSeconds * 1000U));'
+  '            if (result == 0x00000102U)'
+  '            {'
+  '                TerminateProcess(processInfo.hProcess, 124);'
+  '                File.WriteAllText(receipt + ".timeout.txt", $"timeout_seconds={timeoutSeconds}{Environment.NewLine}", new UTF8Encoding(false));'
+  '                return 124;'
+  '            }'
+  '            if (result != 0) throw new Win32Exception("WaitForSingleObject returned " + result);'
+  '            if (!GetExitCodeProcess(processInfo.hProcess, out uint exitCode))'
+  '                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetExitCodeProcess");'
+  '            return unchecked((int)exitCode);'
+) -join "`n"
+if (-not $programSource.Contains($userWaitBlock)) { throw 'user-launch wait block anchor missing' }
+$programSource = $programSource.Replace($userWaitBlock,$userWaitReplacementBlock)
+
+$terminateAnchor = @(
+  '    [DllImport("kernel32.dll", SetLastError = true)]'
+  '    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);'
+) -join "`n"
+$terminateReplacement = @(
+  '    [DllImport("kernel32.dll", SetLastError = true)]'
+  '    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);'
+  ''
+  '    [DllImport("kernel32.dll", SetLastError = true)]'
+  '    private static extern bool TerminateProcess(IntPtr process, uint exitCode);'
+) -join "`n"
+if (-not $programSource.Contains($terminateAnchor)) { throw 'TerminateProcess insertion anchor missing' }
+$programSource = $programSource.Replace($terminateAnchor,$terminateReplacement)
+Set-Content -LiteralPath $programPath -Value $programSource -Encoding utf8NoBOM
+
 $sinkSourcePath = Join-Path $payloadRoot 'NtlmProtectedSink.cs'
 $sinkSource = (Get-Content -LiteralPath $sinkSourcePath -Raw).Replace("`r`n","`n")
 $mainAnchor = @(
@@ -112,6 +167,8 @@ $newServer = @(
 
 if (-not $runText.Contains($oldServer)) { throw 'attacker server launch patch anchor missing' }
 $runText = $runText.Replace($oldServer,$newServer)
+$runText = $runText.Replace('--wait true --exe','--wait true --timeout-seconds 30 --exe')
+$runText = $runText.Replace('--wait false --exe','--wait false --timeout-seconds 30 --exe')
 
 $cleanupAnchor = "  if(`$attacker){ Remove-LocalUser -Name `$attacker -ErrorAction SilentlyContinue; 'Remove-LocalUser attempted' | Set-Content (Join-Path `$evidence 'net-user-delete.txt') }"
 $cleanupReplacement = @(
