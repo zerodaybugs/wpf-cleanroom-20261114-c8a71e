@@ -31,10 +31,13 @@ $oldLogon = @(
 ) -join "`n"
 
 $newLogon = @(
+  '        string? desktopName = Option(args, "--desktop");'
   '        STARTUPINFO startup = new()'
   '        {'
   '            cb = Marshal.SizeOf<STARTUPINFO>(),'
-  '            lpDesktop = "winsta0\\default"'
+  '            lpDesktop = string.Equals(desktopName, "none", StringComparison.OrdinalIgnoreCase)'
+  '                ? null'
+  '                : (desktopName ?? "winsta0\\default")'
   '        };'
   '        PROCESS_INFORMATION processInfo;'
   '        string workingDirectory = Path.GetFullPath(Option(args, "--child-home") ?? Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory);'
@@ -68,6 +71,11 @@ if (-not $source.Contains($oldLogon)) {
   throw 'profile-free CreateProcessWithLogonW patch anchor missing'
 }
 $source = $source.Replace($oldLogon,$newLogon)
+
+$oldQuote = '    private static string Quote(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";'
+$newQuote = '    private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";'
+if (-not $source.Contains($oldQuote)) { throw 'Windows command-line quote patch anchor missing' }
+$source = $source.Replace($oldQuote,$newQuote)
 
 $helperAnchor = '    private static void SetIntegrityLevel(IntPtr token, string sidText)'
 $helperReplacement = @(
