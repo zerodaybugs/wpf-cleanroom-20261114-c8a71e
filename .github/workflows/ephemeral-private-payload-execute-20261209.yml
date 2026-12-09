@@ -102,7 +102,20 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'wpf-253507-evidence-${{ matrix.label }}'
-          & (Join-Path $env:PAYLOAD_ROOT 'run.ps1') -Sdk '${{ matrix.sdk }}' -Tfm '${{ matrix.tfm }}' -Runtime '${{ matrix.runtime }}' -EvidenceRoot $evidence
+          $globalJson = @{
+            sdk = @{
+              version = '${{ matrix.sdk }}'
+              rollForward = 'disable'
+              allowPrerelease = $false
+            }
+          } | ConvertTo-Json -Depth 4
+          Set-Content -Path (Join-Path $env:PAYLOAD_ROOT 'global.json') -Value $globalJson -Encoding utf8NoBOM
+          Push-Location $env:PAYLOAD_ROOT
+          try {
+            & .\run.ps1 -Sdk '${{ matrix.sdk }}' -Tfm '${{ matrix.tfm }}' -Runtime '${{ matrix.runtime }}' -EvidenceRoot $evidence
+          } finally {
+            Pop-Location
+          }
           if (-not (Test-Path (Join-Path $evidence 'SUMMARY.json'))) { throw 'SUMMARY.json missing' }
           Get-Content (Join-Path $evidence 'SUMMARY.json')
           "EVIDENCE_ROOT=$evidence" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
