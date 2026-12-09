@@ -111,6 +111,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          foreach ($relative in @(
+              'XamlPackageProducer\Program.cs',
+              'NtlmCaptureServer\Program.cs')) {
+            $programPath = Join-Path $env:PRIVATE_ROOT $relative
+            $program = Get-Content $programPath -Raw
+            if ($program -notmatch '(?m)^using System\.IO;') {
+              Set-Content $programPath ("using System.IO;`r`n" + $program) -Encoding utf8NoBOM
+            }
+          }
           @{
             sdk = @{
               version = '${{ matrix.sdk }}'
