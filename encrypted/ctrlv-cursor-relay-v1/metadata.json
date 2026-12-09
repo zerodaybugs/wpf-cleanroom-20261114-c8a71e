@@ -1,0 +1,17 @@
+{
+  "zip_bytes": 30667,
+  "zip_sha256": "27086df7eb6492eb6b5e8e83713aacd25ec3e8cc6051ddacf8718e8bda3236bf",
+  "cipher_bytes": 30672,
+  "cipher_sha256": "2a946ca7afe8d7810396c1389ef6314ea6b5dde236f127f1a485d8977e2ebfc9",
+  "b64_chars": 40896,
+  "parts": 7,
+  "part_names": [
+    "payload.enc.bigpart01.txt",
+    "payload.enc.bigpart02.txt",
+    "payload.enc.bigpart03.txt",
+    "payload.enc.bigpart04.txt",
+    "payload.enc.bigpart05.txt",
+    "payload.enc.bigpart06.txt",
+    "payload.enc.bigpart07.txt"
+  ]
+}
