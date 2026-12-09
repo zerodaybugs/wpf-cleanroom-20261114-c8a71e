@@ -1,0 +1,178 @@
+name: Encrypted WPF stock Ctrl+V XamlPackage Cursor matrix
+
+on:
+  push:
+    branches:
+      - research/ephemeral-ctrlv-xamlpackage-cursor-20261209
+    paths:
+      - encrypted/ctrlv-cursor/**
+      - .github/workflows/ephemeral-wpf-ctrlv-xamlpackage-cursor-20261209.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ephemeral-wpf-ctrlv-xamlpackage-cursor-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: ${{ matrix.label }} exact release stock Ctrl+V
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: net10
+            sdk: 10.0.404
+            tfm: net10.0-windows
+            runtime: 10.0.15
+          - label: net11
+            sdk: 11.0.100
+            tfm: net11.0-windows
+            runtime: 11.0.0
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+
+      - name: Decrypt private probe payload
+        shell: pwsh
+        env:
+          PAYLOAD_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:PAYLOAD_KEY_B64)) { throw 'PAYLOAD_KEY_B64 missing' }
+          $transportRoot = Join-Path $PWD 'encrypted/sandbox253507'
+          $encRoot = Join-Path $PWD 'encrypted/ctrlv-cursor'
+          $work = Join-Path $env:RUNNER_TEMP 'ctrlv-cursor-private'
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $work | Out-Null
+
+          function Decrypt-Aes([byte[]]$cipher, [byte[]]$key, [byte[]]$iv) {
+            $aes = [Security.Cryptography.Aes]::Create()
+            try {
+              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+              $aes.Key = $key
+              $aes.IV = $iv
+              $dec = $aes.CreateDecryptor()
+              try { return $dec.TransformFinalBlock($cipher, 0, $cipher.Length) }
+              finally { $dec.Dispose() }
+            } finally { $aes.Dispose() }
+          }
+
+          $repoKey = [Convert]::FromBase64String($env:PAYLOAD_KEY_B64)
+          if ($repoKey.Length -ne 32) { throw "repo secret key length $($repoKey.Length)" }
+          $privateCipher = [Convert]::FromBase64String((Get-Content (Join-Path $transportRoot 'transport-private.pem.enc.b64') -Raw).Trim())
+          $privateIv = [Convert]::FromBase64String((Get-Content (Join-Path $transportRoot 'transport-private.iv.b64') -Raw).Trim())
+          $privatePemBytes = Decrypt-Aes $privateCipher $repoKey $privateIv
+          $privatePem = [Text.Encoding]::UTF8.GetString($privatePemBytes)
+
+          $rsa = [Security.Cryptography.RSA]::Create()
+          try {
+            $rsa.ImportFromPem($privatePem)
+            $wrappedKey = [Convert]::FromBase64String((Get-Content (Join-Path $encRoot 'payload.key.enc.b64') -Raw).Trim())
+            $payloadKey = $rsa.Decrypt($wrappedKey, [Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
+          } finally { $rsa.Dispose() }
+          if ($payloadKey.Length -ne 32) { throw "payload key length $($payloadKey.Length)" }
+
+          $payloadCipher = [Convert]::FromBase64String((Get-Content (Join-Path $encRoot 'payload.enc.b64') -Raw).Trim())
+          $cipherHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payloadCipher)).ToLowerInvariant()
+          $expectedCipherHash = (Get-Content (Join-Path $encRoot 'payload.cipher.sha256') -Raw).Trim().ToLowerInvariant()
+          if ($cipherHash -ne $expectedCipherHash) { throw "payload ciphertext hash mismatch: $cipherHash" }
+          $payloadIv = [Convert]::FromBase64String((Get-Content (Join-Path $encRoot 'payload.iv.b64') -Raw).Trim())
+          $payloadZip = Decrypt-Aes $payloadCipher $payloadKey $payloadIv
+          $plainHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payloadZip)).ToLowerInvariant()
+          $expectedPlainHash = (Get-Content (Join-Path $encRoot 'payload.plain.sha256') -Raw).Trim().ToLowerInvariant()
+          if ($plainHash -ne $expectedPlainHash) { throw "payload plaintext hash mismatch: $plainHash" }
+
+          $zipPath = Join-Path $work 'payload.zip'
+          [IO.File]::WriteAllBytes($zipPath, $payloadZip)
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $work -Force
+          Remove-Item $zipPath -Force
+          Remove-Variable privatePem, privatePemBytes, repoKey, payloadKey, payloadZip -ErrorAction SilentlyContinue
+          $payloadRoot = Join-Path $work 'wpf_ctrlv_cursor_payload'
+          if (-not (Test-Path (Join-Path $payloadRoot 'run.ps1'))) { throw 'decrypted payload root missing' }
+          "PRIVATE_ROOT=$payloadRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Execute exact-release matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @{
+            sdk = @{
+              version = '${{ matrix.sdk }}'
+              rollForward = 'disable'
+              allowPrerelease = $false
+            }
+          } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $env:PRIVATE_ROOT 'global.json') -Encoding utf8NoBOM
+          Push-Location $env:PRIVATE_ROOT
+          try {
+            if ((dotnet --version).Trim() -ne '${{ matrix.sdk }}') { throw 'global.json did not select exact SDK' }
+            pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 `
+              -Sdk '${{ matrix.sdk }}' `
+              -Tfm '${{ matrix.tfm }}' `
+              -Runtime '${{ matrix.runtime }}' *>&1 |
+              Tee-Object -FilePath (Join-Path $env:PRIVATE_ROOT 'matrix-console.txt')
+            if ($LASTEXITCODE -ne 0) { throw "matrix exit code $LASTEXITCODE" }
+          } finally { Pop-Location }
+
+      - name: Stage immutable evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $stage = Join-Path $env:RUNNER_TEMP 'ctrlv-cursor-evidence-${{ matrix.label }}'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          if (-not [string]::IsNullOrWhiteSpace($env:PRIVATE_ROOT)) {
+            if (Test-Path (Join-Path $env:PRIVATE_ROOT 'evidence')) {
+              Copy-Item (Join-Path $env:PRIVATE_ROOT 'evidence\*') $stage -Recurse -Force
+            }
+            foreach ($name in @('matrix-console.txt','global.json')) {
+              $path = Join-Path $env:PRIVATE_ROOT $name
+              if (Test-Path $path) { Copy-Item $path $stage -Force }
+            }
+          }
+          @(
+            'SDK=${{ matrix.sdk }}'
+            'TFM=${{ matrix.tfm }}'
+            'RUNTIME=${{ matrix.runtime }}'
+            "RUN_ID=$env:GITHUB_RUN_ID"
+            "RUN_ATTEMPT=$env:GITHUB_RUN_ATTEMPT"
+            "HEAD_SHA=$env:GITHUB_SHA"
+            "RUNNER_OS=$env:RUNNER_OS"
+            "RUNNER_ARCH=$env:RUNNER_ARCH"
+            "UTC=$([DateTime]::UtcNow.ToString('o'))"
+          ) | Set-Content (Join-Path $stage 'RUN_RECEIPT.txt') -Encoding utf8NoBOM
+          Get-ChildItem $stage -Recurse -File | Where-Object Name -ne 'SHA256SUMS.txt' |
+            Get-FileHash -Algorithm SHA256 | Sort-Object Path |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $($_.Path.Substring($stage.Length + 1).Replace('\','/'))" } |
+            Set-Content (Join-Path $stage 'SHA256SUMS.txt') -Encoding utf8NoBOM
+          "EVIDENCE_STAGE=$stage" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Remove decrypted source
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:PRIVATE_ROOT)) {
+            Remove-Item -Recurse -Force (Split-Path -Parent $env:PRIVATE_ROOT) -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctrlv-xamlpackage-cursor-${{ matrix.label }}-${{ github.run_id }}
+          path: ${{ env.EVIDENCE_STAGE }}
+          if-no-files-found: error
+          retention-days: 14
