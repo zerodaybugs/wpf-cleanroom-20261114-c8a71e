@@ -5,7 +5,7 @@ on:
     branches:
       - research/ephemeral-ctrlv-xamlpackage-cursor-20261209
     paths:
-      - encrypted/ctrlv-cursor/**
+      - encrypted/ctrlv-cursor-v2/**
       - .github/workflows/ephemeral-wpf-ctrlv-xamlpackage-cursor-20261209.yml
   workflow_dispatch:
 
@@ -52,7 +52,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:PAYLOAD_KEY_B64)) { throw 'PAYLOAD_KEY_B64 missing' }
           $transportRoot = Join-Path $PWD 'encrypted/sandbox253507'
-          $encRoot = Join-Path $PWD 'encrypted/ctrlv-cursor'
+          $encRoot = Join-Path $PWD 'encrypted/ctrlv-cursor-v2'
           $work = Join-Path $env:RUNNER_TEMP 'ctrlv-cursor-private'
           Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $work | Out-Null
