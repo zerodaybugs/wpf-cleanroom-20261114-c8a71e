@@ -119,6 +119,24 @@ jobs:
               Set-Content $sourcePath ("using System.IO;`r`n" + $source) -Encoding utf8NoBOM
             }
           }
+          $runPath = Join-Path $root 'run.ps1'
+          $runText = (Get-Content $runPath -Raw).Replace("`r`n","`n")
+          $oldAdd = @'
+  & net.exe user $attacker $password /add /passwordchg:no /expires:never | Set-Content (Join-Path $evidence 'net-user-add.txt')
+  if($LASTEXITCODE -ne 0){ throw 'net user add failed' }
+'@
+          $newAdd = @'
+  $securePassword=ConvertTo-SecureString $password -AsPlainText -Force
+  New-LocalUser -Name $attacker -Password $securePassword -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
+  'New-LocalUser PASS' | Set-Content (Join-Path $evidence 'net-user-add.txt')
+'@
+          if (-not $runText.Contains($oldAdd)) { throw 'local-user creation patch anchor missing' }
+          $runText = $runText.Replace($oldAdd,$newAdd)
+          $oldDelete = "  if(`$attacker){ & net.exe user `$attacker /delete | Set-Content (Join-Path `$evidence 'net-user-delete.txt') }"
+          $newDelete = "  if(`$attacker){ Remove-LocalUser -Name `$attacker -ErrorAction SilentlyContinue; 'Remove-LocalUser attempted' | Set-Content (Join-Path `$evidence 'net-user-delete.txt') }"
+          if (-not $runText.Contains($oldDelete)) { throw 'local-user cleanup patch anchor missing' }
+          $runText = $runText.Replace($oldDelete,$newDelete)
+          Set-Content $runPath $runText -Encoding utf8NoBOM
           @{
             sdk = @{
               version = '${{ matrix.sdk }}'
