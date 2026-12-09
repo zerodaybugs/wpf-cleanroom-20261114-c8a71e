@@ -8,6 +8,10 @@ $RunPath = [IO.Path]::GetFullPath($RunPath)
 $payloadRoot = Split-Path -Parent $RunPath
 $runText = (Get-Content -LiteralPath $RunPath -Raw).Replace("`r`n","`n")
 
+$desktopHelperSource = Join-Path $PSScriptRoot 'grant-wpf-clipboard-desktop.ps1'
+$desktopHelperTarget = Join-Path $payloadRoot 'grant-wpf-clipboard-desktop.ps1'
+Copy-Item -LiteralPath $desktopHelperSource -Destination $desktopHelperTarget -Force
+
 $sinkSourcePath = Join-Path $payloadRoot 'NtlmProtectedSink.cs'
 $sinkSource = (Get-Content -LiteralPath $sinkSourcePath -Raw).Replace("`r`n","`n")
 $mainAnchor = @(
@@ -61,6 +65,17 @@ if (-not $sinkSource.Contains($oldCatch)) { throw 'sink fatal-receipt patch anch
 $sinkSource = $sinkSource.Replace($oldCatch,$newCatch)
 Set-Content -LiteralPath $sinkSourcePath -Value $sinkSource -Encoding utf8NoBOM
 
+$attackerSidAnchor = "  `$attackerSid=([Security.Principal.NTAccount]`$attackerAccount).Translate([Security.Principal.SecurityIdentifier]).Value"
+$attackerSidReplacement = @(
+  $attackerSidAnchor
+  "  `$desktopHelper=Join-Path `$root 'grant-wpf-clipboard-desktop.ps1'"
+  "  `$desktopReceipt=Join-Path `$evidence 'desktop-acl-receipt.json'"
+  "  & `$desktopHelper -Action Grant -Sid `$attackerSid -ReceiptPath `$desktopReceipt | Set-Content (Join-Path `$evidence 'desktop-acl-grant.json') -Encoding utf8NoBOM"
+  "  if(`$LASTEXITCODE -ne 0){ throw 'minimal clipboard desktop ACL grant failed' }"
+) -join "`n"
+if (-not $runText.Contains($attackerSidAnchor)) { throw 'attacker SID desktop grant anchor missing' }
+$runText = $runText.Replace($attackerSidAnchor,$attackerSidReplacement)
+
 $oldServer = @(
   "  `$harness=Join-Path `$shared 'Harness\Harness.exe'"
   "  `$sink=Join-Path `$shared 'NtlmProtectedSink\NtlmProtectedSink.exe'"
@@ -97,4 +112,16 @@ $newServer = @(
 
 if (-not $runText.Contains($oldServer)) { throw 'attacker server launch patch anchor missing' }
 $runText = $runText.Replace($oldServer,$newServer)
+
+$cleanupAnchor = "  if(`$attacker){ Remove-LocalUser -Name `$attacker -ErrorAction SilentlyContinue; 'Remove-LocalUser attempted' | Set-Content (Join-Path `$evidence 'net-user-delete.txt') }"
+$cleanupReplacement = @(
+  "  if(`$desktopReceipt -and (Test-Path `$desktopReceipt)){"
+  "    & `$desktopHelper -Action Restore -ReceiptPath `$desktopReceipt | Set-Content (Join-Path `$evidence 'desktop-acl-restore.json') -Encoding utf8NoBOM"
+  "    if(`$LASTEXITCODE -ne 0){ throw 'clipboard desktop ACL restore failed' }"
+  "  }"
+  $cleanupAnchor
+) -join "`n"
+if (-not $runText.Contains($cleanupAnchor)) { throw 'desktop ACL restore anchor missing' }
+$runText = $runText.Replace($cleanupAnchor,$cleanupReplacement)
+
 Set-Content -LiteralPath $RunPath -Value $runText -Encoding utf8NoBOM
