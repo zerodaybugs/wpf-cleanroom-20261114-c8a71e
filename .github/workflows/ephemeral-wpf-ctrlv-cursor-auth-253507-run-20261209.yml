@@ -112,6 +112,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:PRIVATE_ROOT 'wpf_ctrlv_cursor_auth_payload'
           if (-not (Test-Path (Join-Path $root 'run.ps1'))) { throw 'decrypted payload root missing' }
+          foreach ($sourceName in @('Program.cs','TypedClipboardReader.cs','NtlmProtectedSink.cs')) {
+            $sourcePath = Join-Path $root $sourceName
+            $source = Get-Content $sourcePath -Raw
+            if ($source -notmatch '(?m)^using System\.IO;') {
+              Set-Content $sourcePath ("using System.IO;`r`n" + $source) -Encoding utf8NoBOM
+            }
+          }
           @{
             sdk = @{
               version = '${{ matrix.sdk }}'
