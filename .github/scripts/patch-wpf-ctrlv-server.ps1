@@ -5,7 +5,40 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $RunPath = [IO.Path]::GetFullPath($RunPath)
+$payloadRoot = Split-Path -Parent $RunPath
 $runText = (Get-Content -LiteralPath $RunPath -Raw).Replace("`r`n","`n")
+
+$sinkSourcePath = Join-Path $payloadRoot 'NtlmProtectedSink.cs'
+$sinkSource = (Get-Content -LiteralPath $sinkSourcePath -Raw).Replace("`r`n","`n")
+$oldCatch = @(
+  '        catch (Exception ex)'
+  '        {'
+  '            Console.Error.WriteLine(ex);'
+  '            return 1;'
+  '        }'
+) -join "`n"
+$newCatch = @(
+  '        catch (Exception ex)'
+  '        {'
+  '            Console.Error.WriteLine(ex);'
+  '            string? fatalPath = Environment.GetEnvironmentVariable("WPF_SINK_FATAL_PATH");'
+  '            if (!string.IsNullOrWhiteSpace(fatalPath))'
+  '            {'
+  '                try'
+  '                {'
+  '                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(fatalPath))!);'
+  '                    File.WriteAllText(fatalPath, ex.ToString() + Environment.NewLine, new UTF8Encoding(false));'
+  '                }'
+  '                catch { }'
+  '            }'
+  '            return 1;'
+  '        }'
+) -join "`n"
+if (-not $sinkSource.Contains($oldCatch)) {
+  throw 'sink fatal-receipt patch anchor missing'
+}
+$sinkSource = $sinkSource.Replace($oldCatch,$newCatch)
+Set-Content -LiteralPath $sinkSourcePath -Value $sinkSource -Encoding utf8NoBOM
 
 $oldServer = @(
   "  `$harness=Join-Path `$shared 'Harness\Harness.exe'"
